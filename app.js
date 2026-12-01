@@ -109,7 +109,9 @@ function measureRows() {
   if (real) {
     h = real.getBoundingClientRect().height;
   } else {
-    const probe = el('div', { class: 'row' }, el('span', { class: 'n', text: '1' }),
+    const probe = el('div', { class: 'row' },
+      $('list').classList.contains('haspred') ? el('span', { class: 'n p', text: '1' }) : null,
+      el('span', { class: 'n r', text: '1' }),
       el('span', null, 'A'), el('span', null, 'B'), el('span', { class: 'n', text: '0' }),
       el('span', { class: 'n lo', text: '0' }),
       $('list').classList.contains('hasscreen') ? el('span', { class: 's' }) : null);
@@ -144,32 +146,50 @@ async function paint() {
   // The screened column only earns its width when the filter is off: with it on, every row in
   // the view is label-free by construction and the column would be blank end to end.
   const showScreened = S.hasPred && !S.pred;
+  $('list').classList.toggle('haspred', S.hasPred);
   $('list').classList.toggle('hasscreen', showScreened);
-  // with the filter on, column one is the position among predictions, not the deposit's rank:
-  // row 1 of the default view is deposit rank 106.  Say which one it is.
-  $('rankhead').textContent = filtered ? 'prediction' : 'rank';
-  $('jumplabel').textContent = filtered ? 'prediction' : 'rank';
+  // Both rank columns are always drawn (the narrow layout keeps one).  The jump box names the one
+  // the current view is ordered by: with the filter on that is the prediction rank, so typing 1
+  // goes to prediction 1, which is overall rank 106.
+  $('jumplabel').textContent = filtered ? 'prediction' : 'overall';
+  // the visible label is not the accessible name: without this the box stays "jump to a rank"
+  // while its meaning flips between two numberings that both accept every value typed into it
+  $('jump').setAttribute('aria-label',
+    filtered ? 'jump to a prediction rank' : 'jump to an overall rank');
+  // a screen reader hears the list's name; with the filter off it is not the prediction ranking
+  $('scroller').setAttribute('aria-label', filtered ? 'prediction ranking' : 'full ranking');
 
   const box = $('rows');
   const frag = document.createDocumentFragment();
-  for (const { rank, view, screened } of win) {
+  for (const { rank, pred, screened } of win) {
     const t = D.triAtRankCached(rank);
     const lg = D.logitAtRankCached(rank);
     const pair = t === null ? null : D.pairOf(t);
     const a = pair ? pair[0] : null, b = pair ? pair[1] : null;
     const on = !!(pair && S.sel && S.sel.a === a && S.sel.b === b);
+    // The head is aria-hidden and the cells are bare spans, so a row would otherwise be read as a
+    // run of unlabelled numbers -- and with two rank columns the first number heard is ambiguous.
+    // Naming the option spells out which rank is which.
+    const said = [];
+    if (S.hasPred) said.push(pred === null ? 'no prediction rank' : `prediction ${INT.format(pred)}`);
+    said.push(`overall rank ${INT.format(rank)}`);
+    if (pair) said.push(`${D.sym(a)} and ${D.sym(b)}`);
+    if (lg !== null) said.push(`score ${fScore(D.sigmoid(lg))}`);
+    if (screened) said.push('measured in one of our screens');
     const row = el('div', {
       class: 'row' + (t === null ? ' pending' : '') + (on ? ' on' : ''),
       role: 'option', tabindex: '-1', 'data-rank': rank, 'aria-selected': on,
+      'aria-label': said.join(', '),
     },
-      el('span', { class: 'n', text: INT.format(view) }),
+      S.hasPred ? el('span', { class: 'n p', text: pred === null ? '\u2014' : INT.format(pred) }) : null,
+      el('span', { class: 'n r', text: INT.format(rank) }),
       pair ? geneSpan(a) : el('span', null, '\u2026'),
       pair ? geneSpan(b) : el('span', null, ''),
       el('span', { class: 'n', text: lg === null ? '' : fScore(D.sigmoid(lg)) }),
       el('span', { class: 'n lo', text: lg === null ? '' : fLogit(lg) }),
       showScreened
         ? el('span', { class: 's' },
-            screened ? el('span', { class: 'yes', title: 'measured in a CRISPR screen' }) : null)
+            screened ? el('span', { class: 'yes', title: 'one of our screens measured this pair' }) : null)
         : null);
     if (pair) {
       row.addEventListener('click', () => {
@@ -448,6 +468,40 @@ async function keepScanning(a, b, state, gen, facts) {
   }
 }
 
+/* Data types and their colours, copied verbatim from the figures' palette
+   (rerun_v2/figures/fig5/data/palette.json, which prepare_data.py builds from
+   individual_evaluation/scripts/feature_config.py CATEGORY_COLOR, the main graph's grey from
+   slugmae_experiments/scripts/plot_ablation_dots.py, and the graph -> type map from
+   slugmae_experiments/scripts/plot_ablation_scatter.py CAT_OF).  A data type must wear the same
+   colour here as in Figures 1C, 3E and 5; colouring the bars by SIGN instead, as this panel used
+   to, made the eleven support graphs look like two kinds of thing. */
+const TYPE_COLOUR = {
+  'Main SL graph': '#BDBDBD',
+  'Co-essentiality': '#332288',
+  'Expression': '#117733',
+  'PPI & complexes': '#DDCC77',
+  'Functional annotation': '#CC6677',
+  'Phylogenetic profile': '#AA4499',
+};
+// the figures' own order (palette.json type_order); the node of a neighbour shared in several
+// data types takes the first of them in this order, so the picture never depends on meta.json
+const TYPE_ORDER = ['Main SL graph', 'Co-essentiality', 'Expression', 'PPI & complexes',
+                    'Functional annotation', 'Phylogenetic profile'];
+const GRAPH_TYPE = {
+  gosim_bp: 'Functional annotation', gosim_cc: 'Functional annotation',
+  biogrid_ppi: 'PPI & complexes', cocomplex: 'PPI & complexes', ppi_string: 'PPI & complexes',
+  coessentiality: 'Co-essentiality', coessentiality_anti: 'Co-essentiality',
+  coexpression: 'Expression', coexpression_anti: 'Expression',
+  phylo_coevolution: 'Phylogenetic profile', phylo_complementary: 'Phylogenetic profile',
+};
+
+/** The data type of contribution term k.  The last term is the main SL graph; an unmapped graph
+ *  name falls back to the ink colour rather than being filed under a type it may not belong to. */
+function graphColour(k) {
+  const type = k === D.M.graphLabels.length - 1 ? 'Main SL graph' : GRAPH_TYPE[D.M.graphs[k]];
+  return type ? TYPE_COLOUR[type] : 'var(--ink)';
+}
+
 function renderContributions(box, approx) {
   const labels = D.M.graphLabels;
   const vals = Array.from(approx.contrib);
@@ -457,41 +511,153 @@ function renderContributions(box, approx) {
     const v = vals[k];
     const w = Math.abs(v) / scale * 50;      // 50% of the 64 px track either side of zero
     return el('div', { class: 'contrib' + (k === labels.length - 1 ? ' main' : '') },
-      el('span', { class: 'nm', text: labels[k] }),
-      el('span', { class: 'bar' }, el('i', { class: v < 0 ? 'n' : 'p', style: `width:${w}%` })),
+      el('span', { class: 'nm' },
+        el('i', { class: 'sw', style: `background:${graphColour(k)}` }), labels[k]),
+      el('span', { class: 'bar' },
+        el('i', { class: v < 0 ? 'n' : 'p', style: `width:${w}%;--c:${graphColour(k)}` })),
       el('span', { class: 'v', text: fLogit(v) }));
   });
   box.replaceChildren(
     el('div', { class: 't' }, 'Graph contributions'),
     el('div', { class: 'dim', style: 'margin-bottom:4px' },
-      `approximate · they add up to ${fLogit(approx.logit)}`),
+      `approximate · they add up to ${fLogit(approx.logit)} · colours group the graphs by data `
+      + `type, as in the paper's figures; hatched bars, left of the line, pull the score down`),
     ...rows);
+}
+
+/** The data type of support graph k, and its figure colour. */
+function typeOf(k) {
+  const name = GRAPH_TYPE[D.M.graphs[k]] || null;
+  return { name: name || D.M.graphs[k], colour: name ? TYPE_COLOUR[name] : 'var(--ink)' };
+}
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'text') { n.textContent = String(v); continue; }
+    n.setAttribute(k, String(v));
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined) n.appendChild(c);
+  return n;
+}
+
+const SHARED_DRAWN = 12;            // rows the picture holds before it stops being readable
+
+/**
+ * The two genes, the neighbours they have in common, and the two-hop paths through them.
+ *
+ * This costs no extra payload: counting shared neighbours already reads both genes' adjacency in
+ * all eleven support graphs out of graphs.bin, so the picture is drawn from bytes the panel had
+ * anyway.  What it cannot do is draw them all -- BRCA2 and PARP1 share 247 neighbours in STRING
+ * alone -- so it draws the most supported ones and says how many it left out.
+ *
+ * Layout is a double fan: gene A on the left, gene B on the right, one row per shared neighbour
+ * down the middle, one line per supporting data type, coloured as in the paper's figures.  A line
+ * per type rather than one line for the strongest keeps it honest: nothing is hidden behind a
+ * "best" graph.  Labels carry a white halo (paint-order) so the lines may pass under them.
+ */
+function sharedSvg(a, b, items, drawn) {
+  const W = 300, ROW = 20, PAD_T = 15, PAD_B = 12;
+  const n = Math.max(1, drawn.length);
+  const H = PAD_T + n * ROW + PAD_B;
+  const xa = 20, xm = 150, xb = W - 20;
+  const ymid = PAD_T + (n * ROW) / 2;
+  const kids = [];
+
+  // direct A-B edges first, so they sit behind everything: an arc dipping below the last row
+  for (let j = 0; j < items.direct.length; j++) {
+    const { colour } = typeOf(items.direct[j]);
+    const apex = H - 5 - j * 3;
+    kids.push(sv('path', {
+      d: `M ${xa} ${ymid} Q ${xm} ${2 * apex - ymid} ${xb} ${ymid}`,
+      fill: 'none', stroke: colour, 'stroke-width': 1.4, opacity: 0.9,
+    }, sv('title', { text: `${D.sym(a)} and ${D.sym(b)} are joined directly in ${D.M.graphs[items.direct[j]]}` })));
+  }
+
+  drawn.forEach((e, i) => {
+    const y = PAD_T + i * ROW + ROW / 2;
+    const types = [...e.types.entries()];
+    types.forEach(([name, t], j) => {
+      const colour = TYPE_COLOUR[name] || 'var(--ink)';
+      const off = (j - (types.length - 1) / 2) * 2.4;      // fan the bundle at the two hubs
+      const tip = sv('title', { text: `${D.sym(a)} — ${D.sym(e.g)} — ${D.sym(b)} in ${name}` });
+      kids.push(sv('path', { d: `M ${xa} ${ymid + off} L ${xm - 4} ${y}`, fill: 'none',
+        stroke: colour, 'stroke-width': 1.1, opacity: 0.85 }, tip));
+      kids.push(sv('path', { d: `M ${xm + 4} ${y} L ${xb} ${ymid + off}`, fill: 'none',
+        stroke: colour, 'stroke-width': 1.1, opacity: 0.85 }));
+    });
+    const names = types.map((x) => x[0]);
+    const first = TYPE_ORDER.find((n) => names.includes(n)) || names[0];
+    const lead = TYPE_COLOUR[first] || 'var(--ink)';
+    const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
+      'aria-label': `open ${D.sym(e.g)}` },
+      // the lead type still colours the node; several supporting types show as an ink outline,
+      // so a multiply-supported neighbour never wears a colour no data type owns
+      sv('rect', { x: xm - 3.5, y: y - 3.5, width: 7, height: 7, fill: lead,
+        stroke: types.length > 1 ? 'var(--ink)' : null, 'stroke-width': types.length > 1 ? 1.2 : null }),
+      sv('text', { x: xm + 8, y: y + 3.4, class: 'lb', text: D.sym(e.g) }),
+      sv('title', { text: `${D.sym(e.g)} · shared in ${names.join(', ')}` }));
+    node.addEventListener('click', () => showGene(e.g).catch(reportError));
+    node.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showGene(e.g).catch(reportError); }
+    });
+    kids.push(node);
+  });
+
+  for (const [x, g, anchor] of [[xa, a, 'start'], [xb, b, 'end']]) {
+    kids.push(sv('circle', { cx: x, cy: ymid, r: 4.5, fill: 'var(--purple)' }));
+    kids.push(sv('text', { x, y: ymid - 9, 'text-anchor': anchor, class: 'hb', text: D.sym(g) }));
+  }
+  return sv('svg', { class: 'gv', viewBox: `0 0 ${W} ${H}`, role: 'img',
+    'aria-label': `${D.sym(a)} and ${D.sym(b)} with ${drawn.length} shared neighbours` }, kids);
 }
 
 async function renderShared(box, a, b, gen) {
   box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
     el('span', { class: 'dim' }, 'reading graphs…'));
-  const items = [];
+
+  const shared = new Map();                 // neighbour -> { g, types: Map(type -> true), sum }
+  const direct = [];                        // support graphs in which A and B are joined directly
   for (let k = 0; k < D.M.graphs.length; k++) {
     const [na, nb] = await Promise.all([D.graphNeighbors(k, a), D.graphNeighbors(k, b)]);
     if (gen !== S.gen) return;
-    const sa = new Set(na.idx);
-    let n = 0;
-    for (const x of nb.idx) if (sa.has(x)) n++;
-    const direct = na.idx.indexOf(b) !== -1;
-    items.push({ k, n, da: na.idx.length, db: nb.idx.length, direct });
+    const wa = new Map();
+    for (let i = 0; i < na.idx.length; i++) wa.set(na.idx[i], na.w[i]);
+    if (wa.has(b)) direct.push(k);
+    const name = typeOf(k).name;
+    for (let i = 0; i < nb.idx.length; i++) {
+      const x = nb.idx[i];
+      if (x === a || x === b || !wa.has(x)) continue;
+      let e = shared.get(x);
+      if (!e) { e = { g: x, types: new Map(), sum: 0 }; shared.set(x, e); }
+      e.types.set(name, true);
+      e.sum += Math.min(wa.get(x), nb.w[i]);   // the weaker of the two hops bounds the path
+    }
   }
-  items.sort((p, q) => q.n - p.n);
-  // replaceChildren() stringifies a null argument into the text "null", so build the list first
-  const shown = items.filter((it) => it.n > 0 || it.direct);
+
+  // most data types first, then the strongest two-hop support.  Ties are broken by gene index so
+  // that the same pair always draws the same picture.
+  const all = [...shared.values()].sort((p, q) =>
+    q.types.size - p.types.size || q.sum - p.sum || p.g - q.g);
+  const drawn = all.slice(0, SHARED_DRAWN);
+
   const kids = [el('div', { class: 't' }, 'Shared neighbours')];
-  if (shown.length) {
-    kids.push(el('ul', { class: 'nbr' }, shown.map((it) =>
-      el('li', null,
-        el('span', null, D.M.graphs[it.k], it.direct ? el('span', { class: 'chip', text: 'edge' }) : null),
-        el('span', null, INT.format(it.n))))));
+  if (drawn.length) {
+    kids.push(sharedSvg(a, b, { direct }, drawn));
+    kids.push(el('div', { class: 'dim' },
+      all.length > drawn.length
+        ? `${INT.format(drawn.length)} of ${INT.format(all.length)} shared neighbours drawn, `
+          + 'the ones supported by the most data types · click one to open it'
+        : `${INT.format(all.length)} shared neighbour${all.length === 1 ? '' : 's'}`
+          + ' · click one to open it'));
   } else {
     kids.push(el('span', { class: 'dim' }, 'the two genes share no neighbour in any support graph'));
+  }
+  if (direct.length) {
+    kids.push(el('div', { class: 'dim', style: 'margin-top:3px' },
+      `joined directly in ${direct.map((k) => D.M.graphs[k]).join(', ')}`));
   }
   box.replaceChildren(...kids);
 }

@@ -174,19 +174,27 @@ main {
 
 /* ------------------------------------------------------------------------------------ the list */
 
+/* Two rank columns: "prediction" counts only the pairs no screen of our dataset measured, "overall"
+   counts every ranked pair.  They differ by a lot at the head -- prediction 1 is overall 106 -- so
+   showing one alone invited the reader to compare it with a rank that counts something else.
+   Without the prediction index (pred_prefix.bin missing) there is no prediction rank at all. */
 .head, .row {
   display: grid;
   grid-template-columns: 7.4em minmax(5em, 11em) minmax(5em, 11em) 5.2em 5.6em;
   gap: 0 10px;
   align-items: baseline;
 }
-
-/* the screened column appears only when the predictions filter is off, because with it on every
-   row in the view is label-free and the column would be blank end to end */
-#list.hasscreen .head, #list.hasscreen .row {
-  grid-template-columns: 7.4em minmax(5em, 11em) minmax(5em, 11em) 5.2em 5.6em 5.4em;
+#list.haspred .head, #list.haspred .row {
+  grid-template-columns: 6.6em 7.4em minmax(5em, 11em) minmax(5em, 11em) 5.2em 5.6em;
 }
-#list:not(.hasscreen) .head .s { display: none; }
+
+/* the "in our data" column appears only when the predictions filter is off, because with it on
+   every row in the view is label-free and the column would be blank end to end */
+#list.haspred.hasscreen .head, #list.haspred.hasscreen .row {
+  grid-template-columns: 6.6em 7.4em minmax(5em, 11em) minmax(5em, 11em) 5.2em 5.6em 7.4em;
+}
+#list:not(.haspred) .head .p, #list:not(.haspred) .row .p { display: none; }
+#list:not(.hasscreen) .head .s, #list:not(.hasscreen) .row .s { display: none; }
 .head .s, .row .s { text-align: center; }
 .row .yes {
   display: inline-block;
@@ -226,6 +234,7 @@ main.solo { grid-template-columns: minmax(0, 1fr); }
 }
 
 .row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .g { font-variant-numeric: normal; }
 .row:hover { background: var(--hover); }
 .row.on { background: var(--shade); border-left-color: var(--purple); padding-left: 4px; }
@@ -299,9 +308,24 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
   content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px;
   width: 1px; background: var(--rule);
 }
-.contrib .bar i { position: absolute; top: 1px; height: 6px; display: block; }
-.contrib .bar i.p { background: var(--purple); left: 50%; }
-.contrib .bar i.n { background: var(--amber); right: 50%; }
+.contrib .bar i {
+  position: absolute; top: 1px; height: 6px; display: block; box-sizing: border-box;
+}
+/* colour carries the data type (--c, set per row), so the sign needs its own cue: a solid bar to
+   the right of zero, a hatched one to the left.  Opacity would not do -- the sand of
+   "PPI & complexes" fades to nothing on white. */
+.contrib .bar i.p { left: 50%; background: var(--c); }
+.contrib .bar i.n {
+  right: 50%;
+  border: 1px solid var(--c);
+  background-image: repeating-linear-gradient(45deg, var(--c) 0 1.5px, transparent 1.5px 3.5px);
+}
+/* the head label has a short form for the narrow layout: the long one would take 6.8em of a
+   347px row and leave the two gene columns 60px each, which clips ordinary symbols */
+.head .s .narrow { display: none; }
+.contrib .nm .sw {
+  display: inline-block; width: 7px; height: 7px; margin-right: 5px; vertical-align: middle;
+}
 .contrib .main .nm { font-weight: 700; }
 
 .chip {
@@ -316,6 +340,22 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
 .chip.sl { border-color: var(--purple); color: var(--purple); }
 .chip.nsl { border-color: var(--blue); color: var(--blue); }
 .chip.ce { border-color: var(--amber); color: var(--ink); }
+
+/* the shared-neighbour picture: two hubs, one row per common neighbour, one line per data type */
+/* the 300-unit viewBox scales with its box, and the detail pane is full width once the page
+   stacks, so cap it at the pane's own width or the labels balloon to 22 px */
+svg.gv { display: block; width: 100%; max-width: 352px; height: auto; margin: 4px 0 5px; overflow: visible; }
+svg.gv text { font-family: var(--font); fill: var(--ink); }
+svg.gv text.hb { font-size: 10px; font-style: italic; font-weight: 700; }
+/* the halo lets the edges pass under a label without eating it */
+svg.gv text.lb {
+  font-size: 9.5px; font-style: italic;
+  paint-order: stroke; stroke: var(--paper); stroke-width: 2.6px; stroke-linejoin: round;
+}
+svg.gv .nd { cursor: pointer; }
+svg.gv .nd:hover text.lb, svg.gv .nd:focus text.lb { fill: var(--purple); }
+svg.gv .nd:focus { outline: none; }
+svg.gv .nd:focus-visible rect { stroke: var(--purple); stroke-width: 2; }
 
 .nbr { margin: 0; padding: 0; list-style: none; }
 .nbr li { display: flex; justify-content: space-between; gap: 10px; }
@@ -353,20 +393,41 @@ footer p { margin: 0 0 2px; max-width: 82ch; }
 
 /* -------------------------------------------------------------------------------- narrow page */
 
-@media (max-width: 860px) {
+/* The detail pane is a fixed 352 px, so side by side the list keeps only (page - 410) px.  Seven
+   columns need 609 px, which runs out at about 1,019 px of page.  Below that the pane goes above
+   the list and the list takes the whole width, which is roomier than squeezing it was: at 861 px
+   the list column was 451 px and the head already overflowed it before the second rank column
+   existed.  Typography and the dropped columns stay at the 860 px breakpoint below. */
+@media (max-width: 1040px) {
   main { grid-template-columns: minmax(0, 1fr); }
   /* the open pair comes first on a narrow screen, so opening one needs no scrolling */
   #detail { order: -1; margin-bottom: 20px; }
+  .search { flex-basis: 100%; }
+  #scroller { height: calc(100vh - 300px); min-height: 260px; }
+}
+
+@media (max-width: 860px) {
   .page { padding: 24px 14px 30px; }
   .controls { gap: 8px 14px; }
-  .search { flex-basis: 100%; }
 
-  /* a phone cannot hold six columns at 13 px, so the list drops log-odds and tightens by 1 px */
+  /* a phone cannot hold six columns at 13 px, so the list drops log-odds and tightens by 1 px.
+     It cannot hold two rank columns either: keep the one the current view is ordered by, which is
+     also the one the header and the jump box name.  A cell hidden here must be hidden in the head
+     too, or the head keeps a label the rows have no column for and wraps onto a second line. */
   .head, .row { font-size: 12px; gap: 0 6px; }
   .head .lo, .row .lo { display: none; }
   .head, .row { grid-template-columns: 6.2em minmax(0, 1fr) minmax(0, 1fr) 3.9em; }
-  #list.hasscreen .head, #list.hasscreen .row {
-    grid-template-columns: 6.2em minmax(0, 1fr) minmax(0, 1fr) 3.9em 4.9em;
+  #list.haspred .head, #list.haspred .row {
+    grid-template-columns: 6.2em minmax(0, 1fr) minmax(0, 1fr) 3.9em;
   }
+  #list.haspred.hasscreen .head, #list.haspred.hasscreen .row {
+    grid-template-columns: 6.2em minmax(0, 1fr) minmax(0, 1fr) 3.9em 5.6em;
+  }
+  #list.haspred:not(.hasscreen) .head .r,
+  #list.haspred:not(.hasscreen) .row .r { display: none; }
+  #list.haspred.hasscreen .head .p,
+  #list.haspred.hasscreen .row .p { display: none; }
+  .head .s .wide { display: none; }
+  .head .s .narrow { display: inline; }
   #scroller { height: calc(100vh - 300px); min-height: 260px; }
 }

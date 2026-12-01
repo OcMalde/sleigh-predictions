@@ -28,7 +28,7 @@
     <div class="jump">
       <label for="jump" id="jumplabel">rank</label>
       <input id="jump" type="text" inputmode="numeric" autocomplete="off" placeholder="1"
-             aria-label="jump to a rank">
+             aria-label="jump to a position in the ranking">
     </div>
     <div class="filters" id="filters"></div>
   </div>
@@ -38,10 +38,12 @@
   <main>
     <section id="list" aria-label="ranking">
       <div class="head" id="head" aria-hidden="true">
-        <span class="n" id="rankhead">rank</span><span>gene A</span><span>gene B</span>
+        <span class="n p" title="position among the ranked pairs that no screen of ours measured; genes essential in most cell lines are not ranked at all">prediction</span>
+        <span class="n r" title="position in the whole ranking, pairs our screens measured included; genes essential in most cell lines are not ranked at all">overall</span>
+        <span>gene A</span><span>gene B</span>
         <span class="n" title="sigmoid of the log-odds; it orders pairs, it is not a probability">score</span>
-        <span class="n" title="log-odds (the model's logit): the sum of the per-graph contributions">log-odds</span>
-        <span class="s" title="this pair was measured in a CRISPR screen">screened</span>
+        <span class="n lo" title="log-odds (the model's logit), read from the deposited predictions; the per-graph contributions in the panel are an approximate decomposition of it">log-odds</span>
+        <span class="s" title="one of our seven screens measured this pair, lethal or not; the model trained on about a third of these"><span class="wide">in our screens</span><span class="narrow">our screens</span></span>
       </div>
       <div id="scroller" tabindex="0" role="listbox" aria-label="prediction ranking">
         <div id="rows" role="presentation"></div>

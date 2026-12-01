@@ -749,10 +749,27 @@ export async function viewWindow(r0, count, filtered) {
   const out = [];
   if (!filtered || !predPrefix) {
     for (let r = r0; r < r0 + count && r <= M.nNonCE; r++) {
-      out.push({ rank: r, view: r, screened: null });
+      out.push({ rank: r, view: r, screened: null, pred: null });
     }
-    if (predPrefix) {                      // one or two cached 512-byte blocks for the window
-      for (const row of out) row.screened = await screenedAt(row.rank);
+    if (predPrefix) {
+      // One or two cached 512-byte blocks for the whole window.  predPrefix[b] is the number of
+      // label-free pairs before block b, so a running count gives every row its prediction rank
+      // without rescanning the block per row.  Rows here are consecutive ranks; the k !== prevK+1
+      // guard recomputes from scratch if that ever stops being true.
+      let b = -1, u = null, before = 0, prevK = -2;
+      for (const row of out) {
+        const nb = Math.floor((row.rank - 1) / PRED_BLOCK);
+        const k = (row.rank - 1) % PRED_BLOCK;
+        if (nb !== b || k !== prevK + 1) {
+          b = nb; u = await predBits(b); before = predPrefix[b];
+          for (let i = 0; i < k; i++) if (((u[i >> 3] >> (i & 7)) & 1) === 0) before++;
+        }
+        const measured = ((u[k >> 3] >> (k & 7)) & 1) === 1;
+        row.screened = measured;
+        row.pred = measured ? null : before + 1;   // a measured pair has no prediction rank
+        if (!measured) before++;
+        prevK = k;
+      }
     }
     return out;
   }
@@ -771,7 +788,8 @@ export async function viewWindow(r0, count, filtered) {
     const span = Math.min(PRED_BLOCK, M.nNonCE - b * PRED_BLOCK);
     for (let k = (r - 1) % PRED_BLOCK; k < span && out.length < count; k++) {
       if (((u[k >> 3] >> (k & 7)) & 1) === 0) {
-        out.push({ rank: b * PRED_BLOCK + k + 1, view: view++, screened: false });
+        const v = view++;
+        out.push({ rank: b * PRED_BLOCK + k + 1, view: v, pred: v, screened: false });
       }
     }
     r = (b + 1) * PRED_BLOCK + 1;
