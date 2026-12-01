@@ -1,0 +1,2 @@
+* -text
+data/** binary -delta -diff -merge

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SLeigh — genome-wide synthetic lethality predictions</title>
+<meta name="description" content="Browse the complete SLeigh ranking of human gene pairs by predicted synthetic lethality.">
+<meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="page">
+
+  <header>
+    <h1>SLeigh</h1>
+    <p class="sub">Genome-wide synthetic lethality predictions<span class="sep"></span><span id="universe">&nbsp;</span></p>
+  </header>
+
+  <div class="controls">
+    <div class="search">
+      <input id="q" type="search" autocomplete="off" spellcheck="false" autocapitalize="off"
+             placeholder="gene, or a pair &mdash; BRCA2 PARP1"
+             role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list"
+             aria-label="search for a gene or a gene pair">
+      <ul id="sugg" role="listbox" aria-label="gene suggestions" hidden></ul>
+    </div>
+    <div class="jump">
+      <label for="jump" id="jumplabel">rank</label>
+      <input id="jump" type="text" inputmode="numeric" autocomplete="off" placeholder="1"
+             aria-label="jump to a rank">
+    </div>
+    <div class="filters" id="filters"></div>
+  </div>
+
+  <div id="notice" hidden></div>
+
+  <main>
+    <section id="list" aria-label="ranking">
+      <div class="head" id="head" aria-hidden="true">
+        <span class="n" id="rankhead">rank</span><span>gene A</span><span>gene B</span>
+        <span class="n" title="sigmoid of the log-odds; it orders pairs, it is not a probability">score</span>
+        <span class="n" title="log-odds (the model's logit): the sum of the per-graph contributions">log-odds</span>
+        <span class="s" title="this pair was measured in a CRISPR screen">screened</span>
+      </div>
+      <div id="scroller" tabindex="0" role="listbox" aria-label="prediction ranking">
+        <div id="rows" role="presentation"></div>
+      </div>
+      <div class="pos">
+        <input id="pos" type="range" min="0" max="1000000" value="0" step="1"
+               aria-label="position in the ranking">
+        <span id="posinfo">&nbsp;</span>
+      </div>
+    </section>
+
+    <aside id="detail" aria-live="polite" aria-label="pair detail"></aside>
+  </main>
+
+  <footer>
+    <p>Scores order pairs. They are not probabilities, and the per-graph contributions
+       shown for a pair are approximate.</p>
+    <p id="prov">&nbsp;</p>
+  </footer>
+
+</div>
+
+<script type="module" src="app.js"></script>
+<noscript><p class="nojs">This page needs JavaScript: it reads the ranking with HTTP range
+requests, so that no visitor downloads the whole payload.</p></noscript>
+</body>
+</html>

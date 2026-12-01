@@ -1,0 +1,45 @@
+{
+ "n_genes": 20058,
+ "n_nonce": 171763845,
+ "n_all": 201151653,
+ "tag": "slugmae14gmdronmic4s566ep250nbv2e123",
+ "rank_chunk": 16777216,
+ "logit_chunk": 65536,
+ "order_files": 11,
+ "order_bits": 28,
+ "logit_blocks": 2621,
+ "graphs": [
+  "gosim_bp",
+  "gosim_cc",
+  "biogrid_ppi",
+  "coessentiality",
+  "coexpression",
+  "cocomplex",
+  "phylo_coevolution",
+  "ppi_string",
+  "coexpression_anti",
+  "coessentiality_anti",
+  "phylo_complementary"
+ ],
+ "n_graph": 12,
+ "n_member": 3,
+ "logit0_block_nonce": [
+  162818831,
+  167287953
+ ],
+ "payload_bytes": 890440696,
+ "graph_weight_exp": [
+  0,
+  0,
+  0,
+  1,
+  5,
+  0,
+  0,
+  0,
+  5,
+  0,
+  0
+ ],
+ "graph_record_bytes": 4
+}

@@ -1,0 +1,42 @@
+{
+ "studies": [
+  "Billmann",
+  "Fielden",
+  "Fong",
+  "Han",
+  "Herken",
+  "Horlbeck",
+  "Simpson"
+ ],
+ "bit": {
+  "Billmann": 0,
+  "Fielden": 1,
+  "Fong": 2,
+  "Han": 3,
+  "Herken": 4,
+  "Horlbeck": 5,
+  "Simpson": 6
+ },
+ "n_pairs": 4266348,
+ "n_records": 8532696,
+ "graphs": [
+  "gosim_bp",
+  "gosim_cc",
+  "biogrid_ppi",
+  "coessentiality",
+  "coexpression",
+  "cocomplex",
+  "phylo_coevolution",
+  "ppi_string",
+  "coexpression_anti",
+  "coessentiality_anti",
+  "phylo_complementary"
+ ],
+ "labels_index_unit": "byte offset into labels.bin",
+ "labels_record_order": "partner ascending within a gene",
+ "symbol_fallback": {
+  "n": 684,
+  "source": "uniprot_ac",
+  "genes": "unified_idx 19374..20057 have no gene_symbol"
+ }
+}
