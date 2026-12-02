@@ -12,6 +12,8 @@ requests, so a visit costs a few hundred kilobytes rather than the 0.89 GB the p
 |---|---|
 | gene pairs ranked | 171,763,845 |
 | of which label-free predictions | 168,370,606 |
+| measured by one of the 7 published screens of the dataset | 3,393,239 |
+| of those, in the training data of at least one ensemble member | 1,082,484 |
 | genes | 20,058 |
 | model | 3-seed mean-logit ensemble |
 | support graphs | 11 |

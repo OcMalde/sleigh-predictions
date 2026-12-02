@@ -36,19 +36,21 @@ its `README.md`). The deposit directory and some build comments still carry the 
 | `graphs.bin` + `graphs_index.bin` | 30,021,236 | 11 support graphs, CSR, gene-major |
 | `labels.bin` + `labels_index.bin` | 25,758,560 | screen labels, gene-major, every pair under both genes |
 | `pred.bin` + `pred_prefix.bin` | 21,638,225 | which backbone ranks a screen measured, and the filtered-rank index |
+| `class.bin` | 3,393,239 | per labelled rank, what the screens said and whether a member trained on it |
 | `top.bin` | 32,092,800 | per gene, its 200 best-ranked partners |
-| **total** | **890,440,696** | 109,559,304 B under the Pages 1 GB limit |
+| `head.bin` | 62,464 | the first 8,192 ranks, so first paint touches no large object |
+| **total** | **893,896,446** | 106,103,554 B under the Pages 1 GB limit |
 
 Per file: `order00.bin`–`order09.bin` 58,720,256 each, `order10.bin` 13,970,901; `logit.bin`
 81,666,430 and `logit_index.bin` 20,976; `graphs.bin` 29,138,552 and `graphs_index.bin` 882,684;
 `labels.bin` 25,598,088 and `labels_index.bin` 160,472; `pred.bin` 21,470,481 and `pred_prefix.bin`
-167,744. 25 files.
+167,744; `meta.json` 718. 27 files.
 
 Two numbers sit close to hard ceilings. `emb.bin` at 95,315,616 B is **95.3%** of GitHub's
 100,000,000-byte per-file push limit, so any rebuild that adds genes or a 13th graph must split it.
-The payload leaves **109,559,304 B** under the Pages 1,000,000,000-byte published-site limit, before
+The payload leaves **106,103,554 B** under the Pages 1,000,000,000-byte published-site limit, before
 git history: narrowing `labels.bin` to 3-byte and `graphs.bin` to 4-byte records bought more room
-than the new `pred.bin` spends.
+than `pred.bin`, `class.bin` and `head.bin` together spend.
 
 ## order{NN}.bin — rank → pair
 
@@ -148,6 +150,57 @@ over every start position: the worst 100-row page in the whole backbone reads **
 
 The tail is dense a second time: the model ranks a large share of the screened not-SL pairs at the
 very bottom of the backbone, so the filter works hardest at both ends and barely at all in between.
+
+## class.bin — what the screens said, and whether the ensemble was fitted on it
+
+One byte per **labelled** backbone rank, in rank order: 3,393,239 bytes, the popcount of `pred.bin`.
+Entry `i` describes the pair at the `(i+1)`-th SET bit of `pred.bin`, so a reader indexes it with a
+count it already has while scrolling:
+
+```
+labelled_before(r) = (r - 1) - label_free_before(r)        label_free_before from pred_prefix + pred
+```
+
+```
+  bit 0    1 = SL, 0 = not-SL                 (the same bit as labels.bin bit 15)
+  bit 1    1 = robust (weight 1.0), 0 = lenient (weight 0.2)
+  bit 2    1 = at least one of the three ensemble members was fitted on this pair
+  bits 3-7 zero
+```
+
+Bit 2 is **not** derivable from the label file. Training takes every non-CE SL pair (51,793) and
+every robust non-CE not-SL pair (23,149) whole, then fills the rest of `MAX_NEG = 400,000` with a
+`RandomState(7 + seed)` draw of 376,851 from the 3,318,297 lenient non-CE not-SL pairs
+(`basic_classifier_challenge/scripts/train_slugmae_3graph.py`, `_edges(..., robust_first=True)`).
+The union over the deployed seeds 1, 2 and 3 is **1,082,484** pairs — the same number the
+manuscript's Table S4 and Figure 5 rank against, 171,763,845 − 1,082,484 = **170,681,361**
+non-training pairs. So the only class that can be labelled and untrained is lenient not-SL, and
+**2,310,755** of the 3,393,239 labelled backbone pairs are exactly that.
+
+Counted on this file: SL 51,793, robust 23,257 (108 SL + 23,149 not-SL), in training 1,082,484; no
+SL pair and no robust pair is outside the training set, and no byte uses a reserved bit.
+
+## head.bin — the first screenful, in one small object
+
+62,464 bytes, a byte-for-byte copy of the first slice of three files:
+
+```
+      0    28,672 B   order00.bin[0 : 28672]    ranks 1..8192, the same 7-byte packing
+ 28,672    32,768 B   float32 logit of ranks 1..8192, in rank order (logit.bin block 0, first 8192)
+ 61,440     1,024 B   pred.bin[0 : 1024]        ranks 1..8192, the same bit order
+```
+
+It exists for one measured reason. On GitHub Pages the **first** byte-range request against a large
+object costs 1.6–2.0 s while the edge pulls the whole object from origin; a second range on the same
+object costs about 0.12 s. First paint needs `order00.bin` (56 MB), `logit.bin` (81 MB) and
+`pred.bin` (21 MB), so a cold visitor paid that stall three times before seeing a row. Measured on
+the live site, first paint was 4,376 ms, of which one cold `order00.bin` range was 2,036 ms.
+
+8,192 ranks covers the first page of the filtered view with margin: the worst 100-row filtered page
+anywhere in the backbone reads 4,756 consecutive `order` rows (see "Scroll cost" above).
+
+The app seeds its order, logit and pred caches from it and falls back to the three real files for
+anything beyond rank 8,192; a payload without `head.bin` works unchanged, only slower.
 
 ## emb.bin — int8 embeddings, gene-major
 
@@ -345,7 +398,9 @@ The payload's self-description, 671 B. Keys:
 | `logit0_block_nonce` | [162818831, 167287953] | first and last rank of the zero-logit mega block |
 | `graph_weight_exp` | [0,0,0,1,5,0,0,0,5,0,0] | per-graph `e_k` for `graphs.bin` |
 | `graph_record_bytes` | 4 | `graphs.bin` record width (8 means a v1 payload) |
-| `payload_bytes` | 890440696 | total bytes of the payload; matches the sum of the 25 files exactly |
+| `payload_bytes` | 893896446 | total bytes of the payload; matches the sum of the 27 files exactly |
+| `head_ranks` | 8192 | ranks covered by `head.bin` |
+| `class_bytes` | 3393239 | bytes of `class.bin`; equals the popcount of `pred.bin` |
 
 ## meta_studies.json
 

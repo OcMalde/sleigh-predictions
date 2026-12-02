@@ -27,7 +27,7 @@
   162818831,
   167287953
  ],
- "payload_bytes": 890440696,
+ "payload_bytes": 893896446,
  "graph_weight_exp": [
   0,
   0,
@@ -41,5 +41,7 @@
   0,
   0
  ],
- "graph_record_bytes": 4
+ "graph_record_bytes": 4,
+ "head_ranks": 8192,
+ "class_bytes": 3393239
 }

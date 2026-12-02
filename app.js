@@ -161,7 +161,7 @@ async function paint() {
 
   const box = $('rows');
   const frag = document.createDocumentFragment();
-  for (const { rank, pred, screened } of win) {
+  for (const { rank, pred, screened, cls } of win) {
     const t = D.triAtRankCached(rank);
     const lg = D.logitAtRankCached(rank);
     const pair = t === null ? null : D.pairOf(t);
@@ -175,7 +175,9 @@ async function paint() {
     said.push(`overall rank ${INT.format(rank)}`);
     if (pair) said.push(`${D.sym(a)} and ${D.sym(b)}`);
     if (lg !== null) said.push(`score ${fScore(D.sigmoid(lg))}`);
-    if (screened) said.push('measured in one of our screens');
+    const tsaid = screened ? trainSaid(cls) : null;
+    if (tsaid) said.push(tsaid);
+    else if (screened) said.push('measured in a screen of the dataset');
     const row = el('div', {
       class: 'row' + (t === null ? ' pending' : '') + (on ? ' on' : ''),
       role: 'option', tabindex: '-1', 'data-rank': rank, 'aria-selected': on,
@@ -189,7 +191,10 @@ async function paint() {
       el('span', { class: 'n lo', text: lg === null ? '' : fLogit(lg) }),
       showScreened
         ? el('span', { class: 's' },
-            screened ? el('span', { class: 'yes', title: 'one of our screens measured this pair' }) : null)
+            screened
+              ? (trainChip(cls)
+                 || el('span', { class: 'yes', title: 'a screen of the dataset measured this pair' }))
+              : null)
         : null);
     if (pair) {
       row.addEventListener('click', () => {
@@ -280,7 +285,7 @@ async function goRaw(rank) {
     if (pr === null) {
       // the pair is a measured pair, so it has no row in this view — drop the filter for it
       $('f-pred').checked = false; S.pred = false;
-      note('This pair was measured in a screen, so the predictions-only filter was turned off.');
+      note('A screen of the dataset measured this pair, so the predictions-only filter was turned off.');
       v = rank;
       updateCounts();                       // the header still said "N predictions" otherwise
     } else { v = pr; }
@@ -305,7 +310,7 @@ function buildFilters() {
   // would cost ~120 MB of the Pages budget to show a list that is 59-82% common-essential.
   $('filters').replaceChildren(
     mk('f-pred', 'predictions only', S.pred, !S.hasPred,
-      S.hasPred ? 'Hide every pair any screen measured, as SL or as not-SL'
+      S.hasPred ? 'Hide every pair a screen of the dataset measured, as SL or as not-SL'
                 : 'This payload has no screen-label index'));
 
   $('f-pred').addEventListener('change', (e) => {
@@ -336,7 +341,10 @@ function updateCounts() {
 function closeDetail() {
   S.sel = null;
   S.cursorRank = null;
+  S.gen++;                                   // anything still loading for the old selection stops
   $('detail').replaceChildren();
+  $('partners').hidden = true;
+  $('partners').replaceChildren();
   document.querySelector('main').classList.add('solo');
   setHash('');
   repaint();
@@ -366,6 +374,56 @@ function dl(rows) {
     out.push(el('dd', { class: wide ? 'wide' : null }, v));
   }
   return el('dl', null, out);
+}
+
+/**
+ * The "in training" cell.  class.bin says what a screen of the dataset reported for this pair and
+ * whether any of the three ensemble members was fitted on it.  Every SL pair and every robust
+ * not-SL pair outside the common-essential set is trained on whole; only the lenient not-SL pool is
+ * sampled, 376,851 of 3,318,297 per member, so "measured but not trained on" is always a lenient
+ * not-SL pair.  Those get a hollow chip rather than an empty cell, which would read as "no screen
+ * ever looked at this pair" -- the one thing it does not mean.
+ */
+function trainChip(cls) {
+  const c = D.classInfo(cls);
+  if (!c) return null;
+  const what = c.sl ? 'SL' : 'not SL';
+  const weight = c.robust ? 'robust' : 'lenient';
+  if (!c.trained) {
+    return el('span', {
+      class: 'tchip out ' + (c.sl ? 'sl' : 'nsl'),
+      title: `a screen of the dataset reported ${what} (${weight}); no ensemble member was fitted `
+           + 'on it, because the lenient not-SL pool is sampled rather than taken whole',
+    }, 'not used');
+  }
+  return el('span', {
+    class: 'tchip ' + (c.sl ? 'sl' : 'nsl') + (c.robust ? ' rob' : ' len'),
+    title: `${what} · ${weight} · fitted on by at least one of the three ensemble members`,
+  }, what);
+}
+
+function trainSaid(cls) {
+  const c = D.classInfo(cls);
+  if (!c) return null;
+  const what = c.sl ? 'SL' : 'not SL';
+  return c.trained ? `in training as ${what}, ${c.robust ? 'robust' : 'lenient'}`
+                   : `measured as ${what}, not used in training`;
+}
+
+/** The line under a screen label: did the ensemble actually see this pair? */
+function trainedLine(cls, rankKind) {
+  const c = D.classInfo(cls);
+  if (c) {
+    return c.trained
+      ? 'in the training data of at least one of the three ensemble members'
+      : 'not in any member\u2019s training data: the lenient not-SL pool is sampled, '
+        + '376,851 of 3,318,297 per member';
+  }
+  if (rankKind === 'ce') {
+    return 'not in any member\u2019s training data: training leaves out every pair with a gene '
+         + 'that is essential in most cell lines';
+  }
+  return 'whether a member was fitted on it is not recorded in this payload';
 }
 
 function labelChip(rec) {
@@ -413,7 +471,8 @@ async function showPair(a, b, knownRank) {
     rows.push(['of', INT.format(D.M.nNonCE) + ' pairs']);
     rows.push(['top', (pct < 0.01 ? pct.toPrecision(2) : pct.toFixed(2)) + '%']);
     if (S.hasPred) {
-      rows.push(['among predictions', pr === null ? 'measured in a screen' : INT.format(pr) + ' of ' + INT.format(D.nPred())]);
+      rows.push(['among predictions',
+        pr === null ? 'measured in a screen' : INT.format(pr) + ' of ' + INT.format(D.nPred())]);
     }
     rows.push(['score', fScore(D.sigmoid(lg))]);
     rows.push(['log-odds', fLogit(lg)]);
@@ -442,14 +501,22 @@ async function showPair(a, b, knownRank) {
   if (gen !== S.gen) return;
   renderContributions(contribBox, approx);
 
-  // 3. screen label, if any
+  // 3. what the screens of the dataset reported, and whether the ensemble was fitted on it
   const rec = await D.pairLabel(a, b);
   if (gen !== S.gen) return;
-  labelBox.replaceChildren(el('div', { class: 't' }, 'Screen label'),
-    rec ? labelChip(rec) : el('span', { class: 'dim' }, 'no screen reports this pair'));
+  const cls = res.kind === 'exact' ? await D.classAtRank(res.rank) : null;
+  if (gen !== S.gen) return;
+  const labKids = [el('div', { class: 't' }, 'Screen label'),
+    rec ? labelChip(rec)
+        : el('span', { class: 'dim' }, 'no screen of the dataset reports this pair, as SL or as not-SL')];
+  if (rec) labKids.push(el('div', { class: 'dim', style: 'margin-top:3px' }, trainedLine(cls, res.kind)));
+  labelBox.replaceChildren(...labKids);
 
   // 4. where the two genes meet in the support graphs -- offered, not read (see renderShared)
   renderShared(nbrBox, a, b, gen);
+
+  // 5. each gene's best-ranked partners, under the list -- also offered, not read
+  offerPartners([a, b], gen);
 }
 
 async function keepScanning(a, b, state, gen, facts) {
@@ -518,7 +585,9 @@ function renderContributions(box, approx) {
     el('div', { class: 't' }, 'Graph contributions'),
     el('div', { class: 'dim', style: 'margin-bottom:4px' },
       `approximate · they add up to ${fLogit(approx.logit)} · colours group the graphs by data `
-      + `type, as in the paper's figures; hatched bars, left of the line, pull the score down`),
+      + `type, as in the paper's figures. A term's zero is real — the model has no bias term, so a `
+      + `graph that contributes nothing contributes 0. Hatched bars, left of the line, are terms `
+      + `that push the pair DOWN the ranking.`),
     ...rows);
 }
 
@@ -540,7 +609,12 @@ function sv(tag, attrs, ...kids) {
   return n;
 }
 
-const PANEL_ROWS = 5;        // shared neighbours drawn per support graph
+// Shared neighbours drawn per support graph by default.  This is a drawing limit, not a data one:
+// the adjacency of both genes in all eleven graphs is already in memory by the time a panel is
+// built, so every extra row costs nothing but height.  8 fits the pane without scrolling; the
+// panels that run deep run very deep (STRING shares 247 neighbours between BRCA2 and PARP1, 196
+// between EHMT2 and HDAC2), so the rest is behind a per-panel toggle rather than drawn by default.
+const PANEL_ROWS = 8;
 
 /**
  * One small graph per support graph, not one picture with every data type in it.
@@ -554,13 +628,13 @@ const PANEL_ROWS = 5;        // shared neighbours drawn per support graph
  * This costs no extra payload.  Counting shared neighbours already reads both genes' adjacency in
  * all eleven graphs out of graphs.bin, so the panels are drawn from bytes the pane had anyway.
  */
-function graphPanel(a, b, p) {
+function graphPanel(a, b, p, limit) {
   // PAD_T leaves a line of its own for the two hub labels.  Beside the hubs they sat 8 units above
   // the hub centre, which falls between rows: a 13-character gene B symbol (29 genes have one,
   // longest LOC400927-CSNK1E) then printed on top of the second row's neighbour label.
   const W = 300, ROW = 15, PAD_T = 20, PAD_B = 9, LABEL_Y = 10;
   const colour = typeOf(p.k).colour;
-  const drawn = p.shared.slice(0, PANEL_ROWS);
+  const drawn = p.shared.slice(0, limit === undefined ? PANEL_ROWS : limit);
   const rows = Math.max(1, drawn.length);
   const H = PAD_T + rows * ROW + PAD_B;
   const xa = 18, xm = 150, xb = W - 18;
@@ -667,19 +741,170 @@ async function loadShared(box, a, b, gen) {
     `${panels.length} of ${D.M.graphs.length} support graphs connect them`
     + ' · most shared neighbours first, strongest paths first within a panel'
     + ' · click a gene to open it'));
-  for (const p of panels) {
-    const n = p.shared.length;
-    const shown = Math.min(n, PANEL_ROWS);
-    const bits = [];
-    if (n) bits.push(shown < n ? `${INT.format(shown)} of ${INT.format(n)} shared`
-                               : `${INT.format(n)} shared`);
-    if (p.direct) bits.push('joined directly');
-    kids.push(el('div', { class: 'gpanel' },
-      el('div', { class: 'gh' },
-        el('i', { class: 'sw', style: `background:${typeOf(p.k).colour}` }),
-        D.M.graphs[p.k],
-        el('span', { class: 'dim', text: ` · ${bits.join(' · ')}` })),
-      graphPanel(a, b, p)));
+  for (const p of panels) kids.push(panelBlock(a, b, p, PANEL_ROWS));
+  box.replaceChildren(...kids);
+}
+
+/** One support graph's panel, with the toggle that draws the rest of its shared neighbours. */
+function panelBlock(a, b, p, limit) {
+  const n = p.shared.length;
+  const shown = Math.min(n, limit);
+  const bits = [];
+  if (n) bits.push(shown < n ? `${INT.format(shown)} of ${INT.format(n)} shared`
+                             : `${INT.format(n)} shared`);
+  if (p.direct) bits.push('joined directly');
+  const head = el('div', { class: 'gh' },
+    el('i', { class: 'sw', style: `background:${typeOf(p.k).colour}` }),
+    D.M.graphs[p.k],
+    el('span', { class: 'dim', text: ` · ${bits.join(' · ')}` }));
+  const block = el('div', { class: 'gpanel' }, head, graphPanel(a, b, p, limit));
+  if (n > PANEL_ROWS) {
+    const more = shown < n;
+    const btn = el('button', { class: 'link small', type: 'button' },
+      more ? `draw all ${INT.format(n)}` : `draw ${PANEL_ROWS} only`);
+    btn.addEventListener('click', () => {
+      block.replaceWith(panelBlock(a, b, p, more ? n : PANEL_ROWS));
+    });
+    head.appendChild(el('span', { class: 'dim' }, ' · '));
+    head.appendChild(btn);
+  }
+  return block;
+}
+
+
+/* ------------------------------------------------- best partners, as bubbles, under the list */
+
+const PARTNERS_N = [10, 30];
+
+/**
+ * A gene's best-ranked partners as circles, under the list: size by rank, fill by what the screens
+ * of the dataset said about the pair and whether a member trained on it.
+ *
+ * Cheap, but not free, so it is offered rather than drawn.  top.bin answers "this gene's 200
+ * best-ranked partners" in ONE 1,600-byte range request, and the ranks come with it; what costs
+ * something is the class of each pair, which is one 512-byte pred.bin block plus a class.bin window
+ * per partner, their ranks being scattered over the backbone.  Ten partners is about twenty small
+ * requests, thirty is about sixty.
+ *
+ * Size is the rank on a log scale, normalised within the strip -- the biggest circle is the gene's
+ * best partner, the smallest its n-th.  The rank itself is printed under every circle, because a
+ * normalised scale makes a gene whose partners are ranked 42 to 68 look as spread out as one whose
+ * partners run from 1e3 to 1e7.
+ */
+function partnerFill(cls) {
+  const c = D.classInfo(cls);
+  if (!c) return { fill: 'var(--shade)', stroke: 'var(--purple)', dash: null,
+                   what: 'no screen of the dataset measured this pair' };
+  if (!c.trained) {
+    return { fill: 'var(--paper)', stroke: 'var(--blue)', dash: '2 2',
+             what: `measured as ${c.sl ? 'SL' : 'not SL'} (lenient), not used in training` };
+  }
+  return { fill: c.sl ? 'var(--purple)' : 'var(--blue)',
+           stroke: c.sl ? 'var(--purple)' : 'var(--blue)', dash: null,
+           what: `in training as ${c.sl ? 'SL' : 'not SL'}, ${c.robust ? 'robust' : 'lenient'}` };
+}
+
+function partnerStrip(g, rows) {
+  const PER = 10, CW = 76, CH = 70, TOP = 26;
+  const lines = Math.ceil(rows.length / PER);
+  const W = PER * CW, H = lines * CH;
+  const us = rows.map((r) => Math.log10(Math.max(1, r.rank)));
+  const lo = Math.min(...us), hi = Math.max(...us);
+  const kids = [];
+  rows.forEach((r, i) => {
+    const cx = (i % PER) * CW + CW / 2;
+    const cy = Math.floor(i / PER) * CH + TOP;
+    const t = hi > lo ? (hi - us[i]) / (hi - lo) : 1;
+    const rad = 8 + 13 * t;
+    const f = partnerFill(r.cls);
+    const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
+      'aria-label': `open ${D.sym(g)} and ${D.sym(r.partner)}, rank ${INT.format(r.rank)}, ${f.what}` },
+      sv('circle', { cx, cy, r: rad, fill: f.fill, stroke: f.stroke, 'stroke-width': 1.2,
+                     'stroke-dasharray': f.dash }),
+      sv('text', { x: cx, y: cy + rad + 11, 'text-anchor': 'middle', class: 'bl',
+                   text: D.sym(r.partner) }),
+      sv('text', { x: cx, y: cy + rad + 21, 'text-anchor': 'middle', class: 'br',
+                   text: INT.format(r.rank) }),
+      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · overall rank ${INT.format(r.rank)} · ${f.what}` }));
+    const open = () => showPair(g, r.partner, r.rank).catch(reportError);
+    node.addEventListener('click', open);
+    node.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+    });
+    kids.push(node);
+  });
+  return sv('svg', { class: 'bub', viewBox: `0 0 ${W} ${H}`, role: 'img',
+    'aria-label': `${rows.length} best-ranked partners of ${D.sym(g)}` }, kids);
+}
+
+function partnerKey() {
+  const dot = (fill, stroke, dash) => sv('svg', { width: 9, height: 9, 'aria-hidden': 'true',
+      style: 'vertical-align:middle;margin:0 4px 0 10px' },
+    sv('circle', { cx: 4.5, cy: 4.5, r: 3.6, fill, stroke, 'stroke-width': 1.1,
+                   'stroke-dasharray': dash }));
+  return el('div', { class: 'key' },
+    'circle size: rank, biggest first · ',
+    dot('var(--shade)', 'var(--purple)', null), 'no screen measured it',
+    dot('var(--purple)', 'var(--purple)', null), 'in training, SL',
+    dot('var(--blue)', 'var(--blue)', null), 'in training, not SL',
+    dot('var(--paper)', 'var(--blue)', '2 2'), 'measured, not used');
+}
+
+function offerPartners(genes, gen) {
+  const box = $('partners');
+  box.hidden = false;
+  const go = el('button', { class: 'link', type: 'button' },
+    `show the ${PARTNERS_N[0]} best-ranked partners`);
+  go.addEventListener('click', () => {
+    if (gen !== S.gen) return;
+    loadPartners(genes, PARTNERS_N[0], gen).catch(reportError);
+  });
+  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
+    el('div', { class: 'dim' },
+      genes.length > 1
+        ? `the pairs ${D.sym(genes[0])} and ${D.sym(genes[1])} rank highest in, each on its own`
+        : `the pairs ${D.sym(genes[0])} ranks highest in`),
+    go);
+}
+
+async function loadPartners(genes, n, gen) {
+  const box = $('partners');
+  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
+    el('span', { class: 'dim' }, 'reading…'));
+  const strips = [];
+  for (const g of genes) {
+    const top = (await D.geneTop(g)).slice(0, n);
+    if (gen !== S.gen) return;
+    const cls = await Promise.all(top.map((r) => D.classAtRank(r.rank).catch(() => null)));
+    if (gen !== S.gen) return;
+    strips.push({ g, rows: top.map((r, i) => ({ ...r, cls: cls[i] })) });
+  }
+
+  const kids = [el('div', { class: 't' }, 'Best-ranked partners')];
+  for (const st of strips) {
+    if (!st.rows.length) {
+      kids.push(el('div', { class: 'strip' }, el('div', { class: 'sh' },
+        `${D.sym(st.g)} · ` + (D.isCE(st.g)
+          ? 'genes essential in most cell lines are not in the ranked universe'
+          : 'no stored partners'))));
+      continue;
+    }
+    kids.push(el('div', { class: 'strip' },
+      el('div', { class: 'sh' },
+        el('i', { class: 'gene', text: D.sym(st.g) }),
+        ` · ${st.rows.length} best-ranked partners · click one to open the pair`),
+      partnerStrip(st.g, st.rows)));
+  }
+  kids.push(partnerKey());
+  const other = PARTNERS_N.find((v) => v !== n);
+  if (other) {
+    const btn = el('button', { class: 'link small', type: 'button', style: 'margin-top:5px' },
+      `show ${other} instead`);
+    btn.addEventListener('click', () => {
+      if (gen !== S.gen) return;
+      loadPartners(genes, other, gen).catch(reportError);
+    });
+    kids.push(btn);
   }
   box.replaceChildren(...kids);
 }
@@ -693,6 +918,7 @@ async function showGene(g) {
   const topBox = el('div', { class: 'block' });
   const labBox = el('div', { class: 'block' });
   panel(head, [topBox, labBox]);
+  offerPartners([g], gen);
   repaint();
 
   topBox.replaceChildren(el('div', { class: 't' }, 'Best predicted partners'),
@@ -723,7 +949,11 @@ async function showGene(g) {
           onclick: () => showPair(g, rec.partner, rec.rank).catch(reportError),
         },
           el('i', { class: 'gene', text: D.sym(rec.partner) })),
-        measured.has(rec.partner) ? el('span', { class: 'chip', text: 'measured' }) : null),
+        measured.has(rec.partner)
+          ? el('span', { class: 'chip', title: 'a screen of the dataset measured this pair, as SL '
+              + 'or as not-SL; open the pair to see what it reported and whether the ensemble was '
+              + 'fitted on it', text: 'measured' })
+          : null),
       el('span', null, INT.format(rec.rank))));
     topBox.replaceChildren(
       el('div', { class: 't' }, 'Best predicted partners'),
@@ -962,7 +1192,13 @@ async function main() {
     await D.init();
   } catch (e) { return reportError(e); }
 
-  try { S.hasPred = await D.loadPredIndex(); } catch (e) { console.warn(e); S.hasPred = false; }
+  // head.bin and pred_prefix.bin are independent of each other and both were started in <head>;
+  // awaiting them together costs one wait, not two.
+  const [hasPred] = await Promise.all([
+    D.loadPredIndex().catch((e) => { console.warn(e); return false; }),
+    D.loadHead().catch((e) => { console.warn(e); return false; }),
+  ]);
+  S.hasPred = hasPred;
   S.pred = S.hasPred;
 
   document.querySelector('main').classList.add('solo');
@@ -977,6 +1213,12 @@ async function main() {
     + `3 models · genes essential in most cell lines are not ranked`;
 
   if (!fromHash()) repaint();
+
+  // The page is usable now.  Pull the big objects to the CDN edge in the background so the first
+  // scroll past rank 8192, the first pair and the first graph panel do not pay the cold-object
+  // stall that head.bin exists to avoid.
+  if ('requestIdleCallback' in window) requestIdleCallback(() => D.warmBigFiles(), { timeout: 2500 });
+  else setTimeout(() => D.warmBigFiles(), 800);
 
   if (D.notes.rangeIgnored) {
     note('This server ignored the byte-range request, so the whole file was downloaded. '

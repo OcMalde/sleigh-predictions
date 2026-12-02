@@ -53,8 +53,29 @@ export function setBase(b) { base = b; }
 
 export const notes = { rangeIgnored: false, bytes: 0, requests: 0 };
 
+/**
+ * index.html starts a handful of fetches from an inline script in <head>, before this module graph
+ * has even been parsed.  On GitHub Pages that matters more than request count: measured there, the
+ * FIRST byte-range request against a large object costs 1.6-2.0 s while the edge pulls the whole
+ * object from origin, and every later range on it costs about 0.12 s.  Those early responses are
+ * handed over here once, matched by name and Range header, so nothing is fetched twice.  A
+ * prefetch that failed is simply refetched.
+ */
+function prefetched(name, headers) {
+  const m = globalThis.__sleighPrefetch;
+  if (!m) return null;
+  const key = name + '|' + ((headers && headers.Range) || '');
+  const p = m.get(key);
+  if (!p) return null;
+  m.delete(key);                                 // a Response body may only be read once
+  return p;
+}
+
 async function rawFetch(name, headers) {
-  const res = await fetch(base + name, headers ? { headers } : undefined);
+  let res = null;
+  const early = prefetched(name, headers);
+  if (early) { try { res = await early; } catch (e) { res = null; } }
+  if (!res) res = await fetch(base + name, headers ? { headers } : undefined);
   if (!res.ok) throw new Error(`${name}: HTTP ${res.status} ${res.statusText}`);
   return res;
 }
@@ -414,6 +435,7 @@ function logitBlock(b) {
 
 export function logitAtRankCached(r) {
   if (r < 1 || r > M.nNonCE) return null;
+  if (headLogit && r <= HEAD_RANKS) return headLogit[r - 1];
   const b = Math.floor((r - 1) / M.logitChunk);
   const arr = blockCache.has(b) ? touch(blockCache, b, CFG.logitBlockCap) : null;
   return arr ? arr[(r - 1) % M.logitChunk] : null;
@@ -421,11 +443,14 @@ export function logitAtRankCached(r) {
 
 export async function logitAtRank(r) {
   if (r < 1 || r > M.nNonCE) throw new Error(`rank ${r} out of range`);
+  if (headLogit && r <= HEAD_RANKS) return headLogit[r - 1];
   const arr = await logitBlock(Math.floor((r - 1) / M.logitChunk));
   return arr[(r - 1) % M.logitChunk];
 }
 
 export async function warmLogit(r0, n) {
+  // head.bin already carries ranks 1..8192, so a window inside it needs no 142 KB gzip block
+  if (headLogit && r0 >= 1 && r0 + n - 1 <= HEAD_RANKS) return;
   const b0 = Math.floor((r0 - 1) / M.logitChunk);
   const b1 = Math.floor((Math.min(r0 + n - 1, M.nNonCE) - 1) / M.logitChunk);
   const bs = []; for (let b = b0; b <= b1; b++) bs.push(b);
@@ -765,6 +790,101 @@ export async function rankOfPredRank(p) {
   throw new Error(`pred_prefix.bin and pred.bin disagree at pred-rank ${p}`);
 }
 
+/* ----------------------------------------------------- head.bin — the first screenful, in one file */
+
+export const HEAD_RANKS = 8192;
+export const HEAD_BYTES = 62464;
+let headLogit = null;
+let headTried = false;
+
+/**
+ * Seed the order, logit and pred caches for ranks 1..8192 from one 62 KB file.
+ *
+ * Without it the first paint has to touch order00.bin (56 MB), logit.bin (81 MB) and pred.bin
+ * (21 MB).  On GitHub Pages the first byte-range request against each of those costs 1.6-2.0 s
+ * while the CDN pulls the whole object to the edge; a second range on the same object costs about
+ * 0.12 s.  Measured repeatedly, on objects that had not been asked for recently.  head.bin holds a
+ * byte-for-byte copy of the first slice of each of the three files (FORMAT.md), so the first
+ * screenful comes out of a small object and the big ones warm up behind it.
+ *
+ * Failure is not fatal and is not reported: every reader below falls back to the real files.
+ */
+export async function loadHead() {
+  if (headTried) return headLogit !== null;
+  headTried = true;
+  const buf = await wholeOptional('head.bin');
+  if (!buf || buf.byteLength !== HEAD_BYTES) return false;
+  const C = CFG.orderChunkRanks;
+  for (let c = 0; c * C < HEAD_RANKS; c++) {
+    const j0 = c * C, len = Math.min(C, HEAD_RANKS - j0);
+    const start = (j0 >> 1) * 7;
+    orderCache.set(orderKey(0, c), decodeOrderChunk(buf.slice(start, start + (((len + 1) >> 1) * 7)), len));
+  }
+  headLogit = new Float32Array(buf.slice(28672, 28672 + HEAD_RANKS * 4));
+  const bits = new Uint8Array(buf, 61440, 1024);
+  for (let b = 0; b * PRED_BYTES < bits.length; b++) {
+    predCache.set(b, bits.slice(b * PRED_BYTES, (b + 1) * PRED_BYTES));
+  }
+  return true;
+}
+
+/**
+ * Pull the three big files to the CDN edge once the page is usable, so the first scroll or the
+ * first pair does not pay the cold-object stall described above.  Tiny ranges, fire and forget.
+ */
+export function warmBigFiles() {
+  const want = [[orderFileName(0), 0, 512], ['logit.bin', 0, 512], ['pred.bin', 0, 512],
+                ['class.bin', 0, 512], ['top.bin', 0, 512], ['emb.bin', 0, 512]];
+  for (const [name, a, b] of want) range(name, a, b).catch(() => {});
+}
+
+/* ---------------------------------------------- class.bin — what a screen said about a labelled pair */
+
+const CLASS_WINDOW = 4096;
+const classCache = new Map();
+let classGone = false;
+
+/** Bytes of class.bin = labelled pairs in the backbone = backbone ranks minus label-free ranks. */
+export function classLength() { return predPrefix ? M.nNonCE - nPred() : 0; }
+
+/**
+ * Byte `i` of class.bin, or null when the payload has no class.bin.  Entry i describes the pair at
+ * the (i+1)-th labelled rank, so the caller indexes it with a count it already has:
+ * labelled_before(r) = (r - 1) - label_free_before(r).
+ */
+export async function classAt(i) {
+  const len = classLength();
+  if (classGone || !len || i < 0 || i >= len) return null;
+  const w = Math.floor(i / CLASS_WINDOW);
+  let u = classCache.has(w) ? touch(classCache, w, 64) : null;
+  if (!u) {
+    try {
+      u = new Uint8Array(await range('class.bin', w * CLASS_WINDOW,
+                                     Math.min((w + 1) * CLASS_WINDOW, len)));
+    } catch (e) { classGone = true; return null; }
+    classCache.set(w, u); touch(classCache, w, 64);
+  }
+  const j = i - w * CLASS_WINDOW;
+  return j < u.length ? u[j] : null;
+}
+
+/** { sl, robust, trained } for a class byte, or null. */
+export function classInfo(c) {
+  if (c === null || c === undefined) return null;
+  return { sl: (c & 1) === 1, robust: (c & 2) === 2, trained: (c & 4) === 4 };
+}
+
+/** The class byte of 1-based rank r, or null when no screen of the dataset measured that pair. */
+export async function classAtRank(r) {
+  if (!predPrefix || r < 1 || r > M.nNonCE) return null;
+  const b = Math.floor((r - 1) / PRED_BLOCK), k = (r - 1) % PRED_BLOCK;
+  const u = await predBits(b);
+  if (((u[k >> 3] >> (k & 7)) & 1) === 0) return null;        // label-free: no class byte exists
+  let free = predPrefix[b];
+  for (let i = 0; i < k; i++) if (((u[i >> 3] >> (i & 7)) & 1) === 0) free++;
+  return classAt((r - 1) - free);
+}
+
 /** The next `count` raw ranks from r0 upward that belong to the view, with their view ranks and,
  *  when the filter index is present, whether a screen measured each one.
  *  filtered = false simply returns consecutive ranks.  Stops at the end of the ranking. */
@@ -772,7 +892,7 @@ export async function viewWindow(r0, count, filtered) {
   const out = [];
   if (!filtered || !predPrefix) {
     for (let r = r0; r < r0 + count && r <= M.nNonCE; r++) {
-      out.push({ rank: r, view: r, screened: null, pred: null });
+      out.push({ rank: r, view: r, screened: null, pred: null, cls: null });
     }
     if (predPrefix) {
       // One or two cached 512-byte blocks for the whole window.  predPrefix[b] is the number of
@@ -790,6 +910,9 @@ export async function viewWindow(r0, count, filtered) {
         const measured = ((u[k >> 3] >> (k & 7)) & 1) === 1;
         row.screened = measured;
         row.pred = measured ? null : before + 1;   // a measured pair has no prediction rank
+        // (rank-1) - label-free-before is the pair's index into class.bin, which is written in
+        // rank order over the labelled ranks only.  The count is already running here.
+        if (measured) row.cls = await classAt((row.rank - 1) - before);
         if (!measured) before++;
         prevK = k;
       }

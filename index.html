@@ -7,6 +7,26 @@
 <meta name="description" content="Browse the complete SLeigh ranking of human gene pairs by predicted synthetic lethality.">
 <meta name="referrer" content="no-referrer">
 <link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="data.js">
+<script>
+/* The six files every visit needs, started here rather than four module-loads later.
+   Two separate costs are being dodged.  app.js imports data.js, so without the modulepreload above
+   the two load one after the other; and on GitHub Pages the FIRST byte-range request against a
+   large object costs 1.6-2.0 s while the edge pulls the whole object from origin (measured; a
+   second range on the same object costs about 0.12 s).  head.bin keeps the first screenful off the
+   56 MB order file entirely, and starting these at parse time overlaps what is left.
+   data.js picks the responses up by name and Range header; anything missed is simply refetched. */
+(function () {
+  var m = new Map();
+  function get(name, range) {
+    var h = range ? { Range: range } : undefined;
+    m.set(name + '|' + (range || ''), fetch('data/' + name, h ? { headers: h } : undefined));
+  }
+  get('meta.json'); get('meta_studies.json'); get('genes.bin');
+  get('pred_prefix.bin'); get('logit_index.bin'); get('head.bin');
+  window.__sleighPrefetch = m;
+})();
+</script>
 </head>
 <body>
 
@@ -38,12 +58,12 @@
   <main>
     <section id="list" aria-label="ranking">
       <div class="head" id="head" aria-hidden="true">
-        <span class="n p" title="position among the ranked pairs that no screen of ours measured; genes essential in most cell lines are not ranked at all">prediction</span>
-        <span class="n r" title="position in the whole ranking, pairs our screens measured included; genes essential in most cell lines are not ranked at all">overall</span>
+        <span class="n p" title="position among the ranked pairs that no screen of the dataset measured; genes essential in most cell lines are not ranked at all">prediction</span>
+        <span class="n r" title="position in the whole ranking, pairs the screens measured included; genes essential in most cell lines are not ranked at all">overall</span>
         <span>gene A</span><span>gene B</span>
         <span class="n" title="sigmoid of the log-odds; it orders pairs, it is not a probability">score</span>
-        <span class="n lo" title="log-odds (the model's logit), read from the deposited predictions; the per-graph contributions in the panel are an approximate decomposition of it">log-odds</span>
-        <span class="s" title="one of our seven screens measured this pair, lethal or not; the model trained on about a third of these"><span class="wide">in our screens</span><span class="narrow">our screens</span></span>
+        <span class="n lo" title="log-odds (the model's logit), read from the deposited predictions; the per-graph contributions in the panel are an approximate decomposition of it. Higher means more SL-like — that is all it means. The sign is not a verdict: 94.79% of the ranked pairs have a positive log-odds, and the median not-SL training pair sits at +0.12 against +1.50 for the median SL training pair.">log-odds</span>
+        <span class="s" title="what the ensemble was fitted on. A pair the seven published screens of the dataset measured and at least one of the three members trained on carries its label here: SL or not SL, robust or lenient. A pair a screen measured but no member trained on is marked &quot;not used&quot; — always a lenient not-SL pair, the only class that is sampled rather than taken whole."><span class="wide">in training</span><span class="narrow">training</span></span>
       </div>
       <div id="scroller" tabindex="0" role="listbox" aria-label="prediction ranking">
         <div id="rows" role="presentation"></div>
@@ -53,6 +73,7 @@
                aria-label="position in the ranking">
         <span id="posinfo">&nbsp;</span>
       </div>
+      <div id="partners" aria-live="polite" hidden></div>
     </section>
 
     <aside id="detail" aria-live="polite" aria-label="pair detail"></aside>
