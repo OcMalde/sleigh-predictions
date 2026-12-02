@@ -448,8 +448,8 @@ async function showPair(a, b, knownRank) {
   labelBox.replaceChildren(el('div', { class: 't' }, 'Screen label'),
     rec ? labelChip(rec) : el('span', { class: 'dim' }, 'no screen reports this pair'));
 
-  // 4. where the two genes meet in the support graphs
-  await renderShared(nbrBox, a, b, gen);
+  // 4. where the two genes meet in the support graphs -- offered, not read (see renderShared)
+  renderShared(nbrBox, a, b, gen);
 }
 
 async function keepScanning(a, b, state, gen, facts) {
@@ -606,7 +606,28 @@ function graphPanel(a, b, p) {
       + (p.direct ? ', joined directly' : '') }, kids);
 }
 
-async function renderShared(box, a, b, gen) {
+/**
+ * The panels are NOT read when a pair opens.
+ *
+ * Measured against the live site: opening one pair costs 95 range requests, and 65 of them are the
+ * eleven support graphs' adjacency for the two genes -- about 1.2 s of pure round trips, spent
+ * whether or not anyone scrolls down to look.  Everything else in the pane (rank, score, the twelve
+ * contributions, the screen label) needs 30.  So the section offers itself and reads the graphs on
+ * demand.  Browsing the ranking pair by pair now costs nothing extra per pair.
+ */
+function renderShared(box, a, b, gen) {
+  const go = el('button', { class: 'link', type: 'button' }, 'show shared neighbours');
+  go.addEventListener('click', () => {
+    if (gen !== S.gen) return;                     // the pane moved on while this sat unclicked
+    loadShared(box, a, b, gen).catch(reportError);
+  });
+  box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
+    el('div', { class: 'dim', style: 'margin-bottom:3px' },
+      'the genes each support graph joins to both of this pair'),
+    go);
+}
+
+async function loadShared(box, a, b, gen) {
   box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
     el('span', { class: 'dim' }, 'reading graphs…'));
 
