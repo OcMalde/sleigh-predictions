@@ -1,9 +1,13 @@
 /* style.css — SLeigh prediction browser.
  *
  * One typeface, black ink, one text size, hairline rules instead of boxes, and a fixed palette:
- *   INK #000000   PURPLE #5b2a86 (SLeigh)   AMBER #eda100   BLUE #2a78d6
+ *   INK #000000   PURPLE #5b2a86 (SLeigh)   AMBER #eda100 (common-essential)
  *   CHANCE #d6d5d0 (light rules)            SHADE #f2eef5 (purple at 8% on white)
  *   AREA #ececec (neutral grey, GO-category areas only)
+ *   GREEN #2e7d32 (a screen reported SL)   GREY #9a9a9a (a screen reported not SL)
+ * PURPLE is the untested prediction, which is what the page is for; what a screen already settled
+ * is green (SL) or grey (not SL), and recedes.  Every screen label on the page reads that way:
+ * the chips in the list, the strip's circles and the network's lines alike.
  * Panels are separated by single rules, never by cards, shadows or rounded corners.
  */
 
@@ -12,10 +16,12 @@
   --ink: #000000;
   --purple: #5b2a86;
   --amber: #eda100;
-  --blue: #2a78d6;
   --rule: #d6d5d0;
   --shade: #f2eef5;
   --area: #ececec;   /* GO-category area in the network: neutral, so it never reads as a label */
+  --green: #2e7d32;  /* a screen reported SL */
+  --grey: #9a9a9a;   /* a screen reported not SL */
+  --greyd: #5f5f5f;  /* the same, dark enough to carry white text in a filled chip */
   --hover: #faf8fb;
   --dim: #6b6b6b;
   --paper: #ffffff;
@@ -343,7 +349,7 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
   line-height: 15px;
   white-space: nowrap;
 }
-.chip.sl { border-color: var(--purple); color: var(--purple); }
+.chip.sl { border-color: var(--green); color: var(--green); }
 /* the "in training" cell.  Hue says what the screens reported, weight says how firmly: a filled
    chip is a robust label, a tinted one a lenient label.  A dotted chip is a pair a screen measured
    and no member trained on -- always a lenient not-SL, the only class that is sampled. */
@@ -351,13 +357,13 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
   display: inline-block; padding: 0 4px; font-size: 11px; line-height: 15px;
   white-space: nowrap; border: 1px solid transparent;
 }
-.tchip.sl.rob { background: var(--purple); color: var(--paper); border-color: var(--purple); }
-.tchip.sl.len { background: #ece4f3; color: var(--purple); border-color: #cdb8dd; }
-.tchip.nsl.rob { background: var(--blue); color: var(--paper); border-color: var(--blue); }
-.tchip.nsl.len { background: #e2eefb; color: #1d5ea8; border-color: #b4d2f0; }
+.tchip.sl.rob { background: var(--green); color: var(--paper); border-color: var(--green); }
+.tchip.sl.len { background: #e1f0e2; color: var(--green); border-color: #b5d7b8; }
+.tchip.nsl.rob { background: var(--greyd); color: var(--paper); border-color: var(--greyd); }
+.tchip.nsl.len { background: #ededed; color: var(--greyd); border-color: #cfcfcf; }
 .tchip.out { background: none; color: var(--dim); border: 1px dotted var(--rule); }
 button.link.small { font-size: 11.5px; }
-.chip.nsl { border-color: var(--blue); color: var(--blue); }
+.chip.nsl { border-color: var(--grey); color: var(--greyd); }
 .chip.ce { border-color: var(--amber); color: var(--ink); }
 
 /* the shared-neighbour picture: one panel per support graph, two hubs and a row per neighbour */
@@ -420,6 +426,12 @@ svg.gv .nd:focus-visible rect { stroke: var(--purple); stroke-width: 2; }
   margin: 0 4px 0 10px; vertical-align: middle; border: 1px solid transparent;
 }
 #partners .key i:first-child { margin-left: 0; }
+#partners .key b { font-weight: 700; color: var(--ink); }
+/* key of the network: a sample of each line the drawing actually contains, and how many */
+#partners .netkey { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+#partners .netkey .kh { font-weight: 700; color: var(--ink); margin-right: 2px; }
+#partners .netkey .ki { white-space: nowrap; margin-left: 11px; }
+#partners .netkey .ki svg { vertical-align: middle; margin-right: 4px; overflow: visible; }
 
 a { color: var(--purple); text-decoration: none; border-bottom: 1px solid var(--shade); }
 a:hover { border-bottom-color: var(--purple); }

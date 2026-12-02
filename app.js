@@ -804,23 +804,10 @@ const PARTNERS_N = [10, 30];
  * partners run from 1e3 to 1e7.
  */
 function partnerFill(cls) {
-  const c = D.classInfo(cls);
-  // A null class byte means "this rank carries no screen label" ONLY when the payload can answer
-  // the question at all.  Without pred_prefix.bin or class.bin every rank reads null, and drawing
-  // that as "no screen measured it" would turn a missing file into a positive claim.
-  if (!c && !D.classAvailable()) {
-    return { fill: 'var(--paper)', stroke: 'var(--rule)', dash: null,
-             what: 'this copy of the data does not say whether a screen measured this pair' };
-  }
-  if (!c) return { fill: 'var(--shade)', stroke: 'var(--purple)', dash: null,
-                   what: 'no screen of the dataset measured this pair' };
-  if (!c.trained) {
-    return { fill: 'var(--paper)', stroke: 'var(--blue)', dash: '2 2',
-             what: `measured as ${c.sl ? 'SL' : 'not SL'} (lenient), not used in training` };
-  }
-  return { fill: c.sl ? 'var(--purple)' : 'var(--blue)',
-           stroke: c.sl ? 'var(--purple)' : 'var(--blue)', dash: null,
-           what: `in training as ${c.sl ? 'SL' : 'not SL'}, ${c.robust ? 'robust' : 'lenient'}` };
+  const p = NET_PEN[penOf(cls)];
+  // the circles are filled, so the network's double line becomes a hairline of paper inside the
+  // disc -- the same "doubled means robust" reading, at a size that cannot carry two strokes
+  return { col: p.col, dbl: p.dbl, what: lineSays(cls) };
 }
 
 function partnerStrip(g, rows) {
@@ -838,8 +825,9 @@ function partnerStrip(g, rows) {
     const f = partnerFill(r.cls);
     const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
       'aria-label': `open ${D.sym(g)} and ${D.sym(r.partner)}, rank ${INT.format(r.rank)}, ${f.what}` },
-      sv('circle', { cx, cy, r: rad, fill: f.fill, stroke: f.stroke, 'stroke-width': 1.2,
-                     'stroke-dasharray': f.dash }),
+      sv('circle', { cx, cy, r: rad, fill: f.col, stroke: f.col, 'stroke-width': 1.6 }),
+      f.dbl ? sv('circle', { cx, cy, r: Math.max(2.5, rad - 2.8), fill: 'none',
+                             stroke: 'var(--paper)', 'stroke-width': 1.1 }) : null,
       sv('text', { x: cx, y: cy + rad + 11, 'text-anchor': 'middle', class: 'bl',
                    text: D.sym(r.partner) }),
       sv('text', { x: cx, y: cy + rad + 21, 'text-anchor': 'middle', class: 'br',
@@ -857,16 +845,17 @@ function partnerStrip(g, rows) {
 }
 
 function partnerKey() {
-  const dot = (fill, stroke, dash) => sv('svg', { width: 9, height: 9, 'aria-hidden': 'true',
-      style: 'vertical-align:middle;margin:0 4px 0 10px' },
-    sv('circle', { cx: 4.5, cy: 4.5, r: 3.6, fill, stroke, 'stroke-width': 1.1,
-                   'stroke-dasharray': dash }));
+  const dot = (i) => {
+    const p = NET_PEN[i];
+    return sv('svg', { width: 10, height: 10, 'aria-hidden': 'true',
+        style: 'vertical-align:middle;margin:0 4px 0 10px' },
+      sv('circle', { cx: 5, cy: 5, r: 4, fill: p.col, stroke: p.col, 'stroke-width': 1 }),
+      p.dbl ? sv('circle', { cx: 5, cy: 5, r: 2.3, fill: 'none', stroke: 'var(--paper)',
+                             'stroke-width': 0.9 }) : null);
+  };
   return el('div', { class: 'key' },
-    'circle size: rank, biggest first · ',
-    dot('var(--shade)', 'var(--purple)', null), 'no screen measured it',
-    dot('var(--purple)', 'var(--purple)', null), 'in training, SL',
-    dot('var(--blue)', 'var(--blue)', null), 'in training, not SL',
-    dot('var(--paper)', 'var(--blue)', '2 2'), 'measured, not used');
+    'size: rank, biggest first · ',
+    ...KEY_ORDER.filter((i) => i !== 5).flatMap((i) => [dot(i), NET_PEN[i].key]));
 }
 
 function partnersLead(genes) {
@@ -1087,24 +1076,57 @@ function netRadius(sym) {
   return Math.max(12.5, Math.hypot(w / 2, NET_CAP / 2) + NET_INK_PAD);
 }
 
-/* One pen per screen-label class, strongest first, used for a gene's outline and for a line alike
- * (as the figure uses one colour for the edge, the list dot and the gene outline).  A gene's
- * outline is the strongest class among the lines that touch it. */
+/* One pen per screen-label class, used for a line, a gene's outline and a strip circle alike.
+ * PURPLE is a pair no screen of the dataset has tested -- a prediction and nothing else, which is
+ * what this page exists to show.  What a screen already settled is green (it reported SL) or grey
+ * (it reported not SL), and recedes.  A robust label is the DOUBLE line: it is rare enough in a
+ * drawing of thirty partners that doubling it costs nothing, and rare enough to be worth pointing
+ * at.  The order is the precedence used for a gene's outline: a reported SL first, then untested,
+ * then a reported not SL. */
+// w / dbl: the LINE.  cw: the gene's outline, which carries the colour only -- robust and lenient
+// share a width, because the outline says what a gene's neighbourhood holds, not how firmly.
+const DBL_SEP = 2.6;            // between the two strokes of a double line
 const NET_PEN = [
-  { col: 'var(--purple)', w: 2.0, dash: null,  what: 'SL in training, robust' },
-  { col: 'var(--purple)', w: 1.4, dash: null,  what: 'SL in training, lenient' },
-  { col: 'var(--blue)',   w: 1.5, dash: null,  what: 'not SL in training, robust' },
-  { col: 'var(--blue)',   w: 1.1, dash: null,  what: 'not SL in training, lenient' },
-  { col: 'var(--blue)',   w: 0.9, dash: '2 2', what: 'measured as not SL (lenient), not used in training' },
-  { col: 'var(--rule)',   w: 0.8, dash: null,  what: 'no screen of the dataset measured this pair' },
-  { col: 'var(--rule)',   w: 0.8, dash: null,  what: 'this copy of the data does not say whether a screen measured this pair' },
+  { col: 'var(--green)',  w: 1.2, dbl: true,  cw: 1.6, key: 'screened SL, robust' },
+  { col: 'var(--green)',  w: 1.5, dbl: false, cw: 1.6, key: 'screened SL' },
+  { col: 'var(--purple)', w: 1.3, dbl: false, cw: 1.5, key: 'never tested \u2014 prediction only' },
+  { col: 'var(--grey)',   w: 1.0, dbl: true,  cw: 1.2, key: 'screened not SL, robust' },
+  { col: 'var(--grey)',   w: 1.1, dbl: false, cw: 1.2, key: 'screened not SL' },
+  { col: 'var(--rule)',   w: 0.8, dbl: false, cw: 0.9, key: 'not recorded here' },
 ];
+// reading order of the key: the prediction first, then what a screen settled, each rare robust
+// label right after the lenient one it qualifies
+const KEY_ORDER = [2, 1, 0, 4, 3, 5];
+
+/** A line in a pen: one stroke, or two parallel ones DBL_SEP apart for a robust label. */
+function penStroke(pen, x1, y1, x2, y2, ux, uy) {
+  const base = { stroke: pen.col, 'stroke-width': pen.w, 'stroke-linecap': 'round' };
+  if (!pen.dbl) return sv('line', { x1, y1, x2, y2, ...base });
+  const ox = -uy * DBL_SEP / 2, oy = ux * DBL_SEP / 2;
+  return [
+    sv('line', { x1: x1 + ox, y1: y1 + oy, x2: x2 + ox, y2: y2 + oy, ...base }),
+    sv('line', { x1: x1 - ox, y1: y1 - oy, x2: x2 - ox, y2: y2 - oy, ...base }),
+  ];
+}
+
 function penOf(cls) {
   const c = D.classInfo(cls);
-  if (!c) return D.classAvailable() ? 5 : 6;
+  // No class byte means "no screen tested it" ONLY when the payload can answer at all: without
+  // pred_prefix.bin or class.bin every rank reads null, and calling that an untested pair would
+  // turn a missing file into a positive claim.
+  if (!c) return D.classAvailable() ? 2 : 5;
   if (c.sl) return c.robust ? 0 : 1;
-  if (!c.trained) return 4;
-  return c.robust ? 2 : 3;
+  return c.robust ? 3 : 4;
+}
+/** The full sentence, for a tooltip: the key has no room for "not used in training". */
+function lineSays(cls) {
+  const c = D.classInfo(cls);
+  if (!c) {
+    return D.classAvailable() ? 'no screen of the dataset tested this pair \u2014 a prediction only'
+                              : 'this copy of the data does not say whether a screen tested it';
+  }
+  return `a screen reported ${c.sl ? 'SL' : 'not SL'} (${c.robust ? 'robust' : 'lenient'} label)`
+    + (c.trained ? '' : ', not used in training');
 }
 
 /**
@@ -1237,7 +1259,7 @@ function networkSvg(d, W) {
   const rad = new Map(nodes.map((g) => [g, netRadius(D.sym(g))]));
 
   // the outline of a gene is the strongest class among the lines that touch it
-  const strongest = new Map(nodes.map((g) => [g, 6]));
+  const strongest = new Map(nodes.map((g) => [g, NET_PEN.length - 1]));
   for (const e of d.edges) {
     const p = penOf(e.cls);
     for (const g of [e.a, e.b]) if (p < strongest.get(g)) strongest.set(g, p);
@@ -1362,8 +1384,12 @@ function networkSvg(d, W) {
       : sv('circle', { cx: pos.get(A.ms[0])[0], cy: pos.get(A.ms[0])[1],
                        r: rad.get(A.ms[0]) + AREA_HALO, ...common }, sv('title', { text: A.name })));
   }
-  // 2. the lines, weakest first so a measured pair is never hidden under an unmeasured one
-  for (const e of d.edges.slice().sort((u, v) => penOf(v.cls) - penOf(u.cls))) {
+  // 2. the lines, the commonest class of THIS drawing first, so whatever is rare in it ends up on
+  //    top: in a screened gene's neighbourhood that is the untested pair, in an unscreened one the
+  //    opposite, and a fixed order would bury one of the two
+  const freq = NET_PEN.map(() => 0);
+  for (const e of d.edges) freq[penOf(e.cls)]++;
+  for (const e of d.edges.slice().sort((u, v) => freq[penOf(v.cls)] - freq[penOf(u.cls)])) {
     const p1 = pos.get(e.a), p2 = pos.get(e.b);
     if (!p1 || !p2) continue;
     const pen = NET_PEN[penOf(e.cls)];
@@ -1371,14 +1397,14 @@ function networkSvg(d, W) {
     const ux = dx / len, uy = dy / len;
     const r1 = rad.get(e.a) + 1, r2 = rad.get(e.b) + 1;
     if (len <= r1 + r2 + 2) continue;
-    kids.push(sv('line', {
-      x1: p1[0] + ux * r1, y1: p1[1] + uy * r1, x2: p2[0] - ux * r2, y2: p2[1] - uy * r2,
-      stroke: pen.col, 'stroke-width': Math.max(0.8, pen.w * 0.8), 'stroke-dasharray': pen.dash,
-      'stroke-linecap': 'round',
-    }, sv('title', {
-      text: `${D.sym(e.a)} — ${D.sym(e.b)}`
-        + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '') + ' · ' + pen.what,
-    })));
+    // a double line is two elements, so the whole pair goes in one group and the group carries
+    // the tooltip: a title on one of the two strokes answers only half the hovers
+    kids.push(sv('g', null,
+      penStroke(pen, p1[0] + ux * r1, p1[1] + uy * r1, p2[0] - ux * r2, p2[1] - uy * r2, ux, uy),
+      sv('title', {
+        text: `${D.sym(e.a)} — ${D.sym(e.b)}`
+          + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '') + ' · ' + lineSays(e.cls),
+      })));
   }
 
   // 3. the category names, over the lines: the published figure forbids an edge from crossing one
@@ -1402,7 +1428,7 @@ function networkSvg(d, W) {
         : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}${rank ? `, rank ${INT.format(rank)}` : ''}` },
       sv('circle', { cx: x, cy: y, r: rr, fill: 'var(--paper)',
                      stroke: isHub ? 'var(--ink)' : pen.col,
-                     'stroke-width': isHub ? 2.2 : pen.w, 'stroke-dasharray': isHub ? null : pen.dash }),
+                     'stroke-width': isHub ? 2.2 : pen.cw }),
       sv('text', { x, y: y + NET_CAP / 2, 'text-anchor': 'middle', class: 'gn', text: D.sym(g) }),
       sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}`
         + (isHub ? ' · the gene you opened'
@@ -1426,6 +1452,22 @@ function networkSvg(d, W) {
     'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, kids);
 }
 
+/** The key: a sample of each line the drawing actually holds, and how many of them there are. */
+function networkKey(d) {
+  const n = NET_PEN.map(() => 0);
+  for (const e of d.edges) n[penOf(e.cls)]++;
+  const kids = [el('span', { class: 'kh', text: 'Colour, on the lines and the gene outlines:' })];
+  for (const i of KEY_ORDER) {
+    if (!n[i]) continue;
+    const pen = NET_PEN[i];
+    kids.push(el('span', { class: 'ki' },
+      sv('svg', { width: '26', height: '10', 'aria-hidden': 'true' },
+        penStroke(pen, 1, 5, 25, 5, 1, 0)),
+      `${pen.key} (${n[i]})`));
+  }
+  return el('div', { class: 'netkey' }, kids);
+}
+
 async function loadNetwork(genes, n, gen) {
   const box = $('partners');
   const d = await networkData(genes, n, gen);
@@ -1437,16 +1479,14 @@ async function loadNetwork(genes, n, gen) {
   box.replaceChildren(
     el('div', { class: 't' }, 'Best-ranked partners'),
     el('div', { class: 'dim' },
-      `${partnersLead(genes)} · ${nodes} genes, each drawn once, on the grey area of what they are `
-      + `annotated to do · click a gene to open its pair`),
+      `${partnersLead(genes)} · ${nodes} genes, each drawn once, grouped by what they do · `
+      + `click a gene to open its pair`),
     svg,
     el('div', { class: 'key' },
-      `a line is a pair, not a known interaction: ${d.edges.length - recip} join a gene to one of its `
-      + `${n} best-ranked partners, and ${recip} of ${INT.format(d.possible)} possible partner pairs are `
-      + `drawn because each of the two is among the other's ${NET_PARTNER_K} best · `
-      + `a purple or blue line is a pair a screen of the dataset measured, SL or not SL; a gene's `
-      + `outline is the strongest of its own lines · grey is a pair no screen measured · `
-      + `hover a gene or a line for its rank`),
+      `every line is a pair SLeigh ranks high, never a known interaction · `
+      + `${d.edges.length - recip} run to the best-ranked partners, ${recip} more join two partners `
+      + `that are among each other's ${NET_PARTNER_K} best · hover a line for its rank`),
+    networkKey(d),
     partnerSwitch(genes, n, gen, 'network'));
 }
 
