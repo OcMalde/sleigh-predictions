@@ -1,11 +1,9 @@
 /* style.css — SLeigh prediction browser.
  *
- * The page follows the manuscript figures: Helvetica, black ink, one text size, hairline rules
- * instead of boxes, and the figures' own palette (rerun_v2/figures/fig4/style.py):
+ * One typeface, black ink, one text size, hairline rules instead of boxes, and a fixed palette:
  *   INK #000000   PURPLE #5b2a86 (SLeigh)   AMBER #eda100   BLUE #2a78d6
  *   CHANCE #d6d5d0 (light rules)            SHADE #f2eef5 (purple at 8% on white)
- * Figure axes show left and bottom spines only, so panels here are separated by single rules and
- * never by cards, shadows or rounded corners.
+ * Panels are separated by single rules, never by cards, shadows or rounded corners.
  */
 
 :root {
@@ -299,7 +297,7 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
 #detail dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 #detail dd.wide { text-align: left; font-variant-numeric: normal; }
 
-/* contribution bars: a zero rule with bars either side, like a figure's baseline */
+/* contribution bars: a zero rule with bars either side */
 /* The name column is bounded, not `auto`: the detail pane is 352px beside the list but full width
    when the layout stacks, and an `auto` first column pushed the bars to the far right of a 790px
    pane, a hand's width from the label they belong to. */
@@ -399,6 +397,14 @@ svg.gv .nd:focus-visible rect { stroke: var(--purple); stroke-width: 2; }
 #partners svg.bub .nd { cursor: pointer; }
 #partners svg.bub .nd:hover circle { stroke: var(--ink); stroke-width: 1.5; }
 #partners svg.bub .nd:focus-visible { outline: 1px solid var(--purple); outline-offset: 2px; }
+#partners svg.net { display: block; max-width: 100%; height: auto; margin: 4px auto 2px; overflow: visible; }
+#partners svg.net text.ar {
+  font-size: 10px; fill: var(--dim);
+  paint-order: stroke; stroke: var(--paper); stroke-width: 3px; stroke-linejoin: round;
+}
+#partners svg.net .nd { cursor: pointer; }
+#partners svg.net .nd:hover circle { stroke: var(--ink); stroke-width: 2; }
+#partners svg.net .nd:focus-visible { outline: 1px solid var(--purple); outline-offset: 2px; }
 #partners .key { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
 #partners .key i {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;

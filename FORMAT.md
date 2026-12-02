@@ -39,16 +39,17 @@ its `README.md`). The deposit directory and some build comments still carry the 
 | `class.bin` | 3,393,239 | per labelled rank, what the screens said and whether a member trained on it |
 | `top.bin` | 32,092,800 | per gene, its 200 best-ranked partners |
 | `head.bin` | 62,464 | the first 8,192 ranks, so first paint touches no large object |
-| **total** | **893,896,446** | 106,103,554 B under the Pages 1 GB limit |
+| `gocat.bin` | 20,058 | one Gene Ontology category per gene |
+| **total** | **893,916,671** | 106,083,329 B under the Pages 1 GB limit |
 
 Per file: `order00.bin`–`order09.bin` 58,720,256 each, `order10.bin` 13,970,901; `logit.bin`
 81,666,430 and `logit_index.bin` 20,976; `graphs.bin` 29,138,552 and `graphs_index.bin` 882,684;
 `labels.bin` 25,598,088 and `labels_index.bin` 160,472; `pred.bin` 21,470,481 and `pred_prefix.bin`
-167,744; `meta.json` 718. 27 files.
+167,744; `meta.json` 793. 28 files.
 
 Two numbers sit close to hard ceilings. `emb.bin` at 95,315,616 B is **95.3%** of GitHub's
 100,000,000-byte per-file push limit, so any rebuild that adds genes or a 13th graph must split it.
-The payload leaves **106,103,554 B** under the Pages 1,000,000,000-byte published-site limit, before
+The payload leaves **106,083,329 B** under the Pages 1,000,000,000-byte published-site limit, before
 git history: narrowing `labels.bin` to 3-byte and `graphs.bin` to 4-byte records bought more room
 than `pred.bin`, `class.bin` and `head.bin` together spend.
 
@@ -172,13 +173,50 @@ Bit 2 is **not** derivable from the label file. Training takes every non-CE SL p
 every robust non-CE not-SL pair (23,149) whole, then fills the rest of `MAX_NEG = 400,000` with a
 `RandomState(7 + seed)` draw of 376,851 from the 3,318,297 lenient non-CE not-SL pairs
 (`basic_classifier_challenge/scripts/train_slugmae_3graph.py`, `_edges(..., robust_first=True)`).
-The union over the deployed seeds 1, 2 and 3 is **1,082,484** pairs — the same number the
-manuscript's Table S4 and Figure 5 rank against, 171,763,845 − 1,082,484 = **170,681,361**
-non-training pairs. So the only class that can be labelled and untrained is lenient not-SL, and
+The union over the deployed seeds 1, 2 and 3 is **1,082,484** pairs, so 171,763,845 − 1,082,484 =
+**170,681,361** pairs in the backbone were seen by no member. So the only class that can be labelled and untrained is lenient not-SL, and
 **2,310,755** of the 3,393,239 labelled backbone pairs are exactly that.
 
 Counted on this file: SL 51,793, robust 23,257 (108 SL + 23,149 not-SL), in training 1,082,484; no
 SL pair and no robust pair is outside the training set, and no byte uses a reserved bit.
+
+## gocat.bin — one Gene Ontology category per gene
+
+20,058 bytes, one `uint8` per gene, indexed by the gene's own `unified_idx` — the same index
+`genes.bin`, `emb.bin` and the triangle offsets use, so a reader needs no side table:
+
+```
+category = gocat[g]          0..6 index meta.json's `go_categories`, 255 = not annotated
+```
+
+| byte | category | genes |
+|---|---|---|
+| 0 | DNA repair | 481 |
+| 1 | Mitochondrion | 1,589 |
+| 2 | ER, Golgi & trafficking | 3,517 |
+| 3 | Transcription & RNA | 2,911 |
+| 4 | Cell cycle & signaling | 3,739 |
+| 5 | Metabolism | 501 |
+| 6 | Other — annotated, but no rule matched | 5,949 |
+| 255 | no direct annotation in either namespace the rule reads | 1,371 |
+
+**The rule.** A gene takes the category of the first matching rule in a fixed, ordered list of
+eleven (root term, namespace): `GO:0006281` DNA repair (P); `GO:0005739` mitochondrion (C);
+`GO:0005783` endoplasmic reticulum (C), `GO:0005794` Golgi apparatus (C), `GO:0016192`
+vesicle-mediated transport (P); `GO:0016070` RNA metabolic process (P), `GO:0050658` RNA transport
+(P); `GO:0007049` cell cycle (P), `GO:0007165` signal transduction (P); `GO:0044281` small molecule
+metabolic process (P); `GO:0006355` regulation of DNA-templated transcription (P). A gene matches a
+rule when one of its **direct** GOA annotations is the root term itself or any `is_a` / `part_of`
+descendant of it within that namespace. No match, with at least one direct annotation, is `Other`.
+
+255 is a refinement of `Other`, never of a named category: it marks the genes whose direct
+biological-process and cellular-component sets are both empty, so the rule can see nothing at all.
+Of those 1,371, 375 are annotated in molecular function only and 996 carry no annotation anywhere.
+A reader that does not want the distinction treats 255 as 6.
+
+Source: the GOA human annotation file and the basic Gene Ontology, joined to the gene universe by
+symbol, else UniProt accession, else a unique previous symbol; NOT-qualified lines are skipped and
+every evidence code is accepted.
 
 ## head.bin — the first screenful, in one small object
 
@@ -398,8 +436,9 @@ The payload's self-description, 671 B. Keys:
 | `logit0_block_nonce` | [162818831, 167287953] | first and last rank of the zero-logit mega block |
 | `graph_weight_exp` | [0,0,0,1,5,0,0,0,5,0,0] | per-graph `e_k` for `graphs.bin` |
 | `graph_record_bytes` | 4 | `graphs.bin` record width (8 means a v1 payload) |
-| `payload_bytes` | 893896446 | total bytes of the payload; matches the sum of the 27 files exactly |
+| `payload_bytes` | 893916671 | total bytes of the payload; matches the sum of the 28 files exactly |
 | `head_ranks` | 8192 | ranks covered by `head.bin` |
+| `go_categories` | 7 names | what bytes 0..6 of `gocat.bin` mean |
 | `class_bytes` | 3393239 | bytes of `class.bin`; equals the popcount of `pred.bin` |
 
 ## meta_studies.json

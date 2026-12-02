@@ -171,6 +171,9 @@ export async function init() {
   if (ok11(meta.graphs)) { M.graphs = meta.graphs; M.graphsFrom = 'meta.json'; }
   else if (side && ok11(side.graphs)) { M.graphs = side.graphs; M.graphsFrom = 'meta_studies.json'; }
   M.graphLabels = M.graphs.concat([MAIN_GRAPH_LABEL]);
+  // gocat.bin's bytes 0..6 index this list; 255 means the rule had nothing to read.
+  M.goCategories = Array.isArray(meta.go_categories) && meta.go_categories.length
+    ? meta.go_categories : null;
   // graphs.bin v2: 4-byte records whose float16 weight was scaled by 2**graph_weight_exp[k]
   // before rounding, so that no graph's smallest weight lands in float16's subnormal range.
   M.graphRec = meta.graph_record_bytes === 4 ? 4 : 8;
@@ -829,13 +832,65 @@ export async function loadHead() {
 }
 
 /**
- * Pull the three big files to the CDN edge once the page is usable, so the first scroll or the
- * first pair does not pay the cold-object stall described above.  Tiny ranges, fire and forget.
+ * Pull a big file to the CDN edge with a tiny range, so the read that needs it does not pay the
+ * cold-object stall.  ONE range warms the WHOLE object (measured: a cold range at offset 0 and one
+ * at the last 3,584 bytes cost the same, and either one leaves every other offset at ~0.03 s), so
+ * 512 bytes buys the file.
+ *
+ * It is deliberately split by intent rather than fired all at once.  The edge fill is real work for
+ * the origin -- 56 MB per order file, 95 MB for emb.bin -- so a visitor who only reads the first
+ * screenful should not trigger 900 MB of it.  Fire and forget; a failure here changes nothing.
  */
-export function warmBigFiles() {
-  const want = [[orderFileName(0), 0, 512], ['logit.bin', 0, 512], ['pred.bin', 0, 512],
-                ['class.bin', 0, 512], ['top.bin', 0, 512], ['emb.bin', 0, 512]];
-  for (const [name, a, b] of want) range(name, a, b).catch(() => {});
+const warmed = new Set();
+function warm(name) {
+  if (warmed.has(name)) return;
+  warmed.add(name);
+  range(name, 0, 512).catch(() => {});
+}
+
+/** Everything the list itself can reach: scrolling and the score column. */
+export function warmScrollPath() {
+  warm(orderFileName(0)); warm('logit.bin'); warm('pred.bin'); warm('class.bin');
+}
+
+/** Everything a selected gene or pair reaches, warmed when the first one is opened. */
+export function warmPairPath() {
+  warm('top.bin'); warm('emb.bin'); warm('decoder.bin'); warm('graphs.bin'); warm('labels.bin');
+}
+
+/**
+ * The order file holding `r`, warmed on INTENT -- while a slider is still being dragged or a rank
+ * is still being typed -- so its fill overlaps the gesture instead of following it.  Cheap enough
+ * to call on every keystroke: the second call for a file is a no-op.
+ */
+export function warmOrderFor(r) {
+  if (!M.ready || r < 1 || r > M.nNonCE) return;
+  warm(orderFileName(Math.floor((r - 1) / M.rankChunk)));
+}
+
+/* --------------------------------------------- gocat.bin — a coarse GO category per gene */
+
+let goCats = null;
+let goTried = false;
+
+/** Load gocat.bin once (20,058 B, about 8 KB on the wire).  False when the payload has no file. */
+export async function loadGoCat() {
+  if (goTried) return goCats !== null;
+  goTried = true;
+  const buf = await wholeOptional('gocat.bin');
+  if (!buf || buf.byteLength !== M.nGenes) return false;
+  goCats = new Uint8Array(buf);
+  return true;
+}
+
+export function hasGoCat() { return goCats !== null; }
+
+/** { i, name } for gene g, or null.  i === 255 is "the rule had nothing to read", not a category. */
+export function goCat(g) {
+  if (!goCats || g < 0 || g >= M.nGenes) return null;
+  const i = goCats[g];
+  if (i === 255) return { i: 255, name: 'not annotated' };
+  return { i, name: (M.goCategories && M.goCategories[i]) || `category ${i}` };
 }
 
 /* ---------------------------------------------- class.bin — what a screen said about a labelled pair */
@@ -867,6 +922,10 @@ export async function classAt(i) {
   const j = i - w * CLASS_WINDOW;
   return j < u.length ? u[j] : null;
 }
+
+/** False when this payload cannot answer "what did a screen say about this pair?" at all, so that
+ *  a caller does not read a missing index as "no screen measured it", which is a positive claim. */
+export function classAvailable() { return predPrefix !== null && !classGone && classLength() > 0; }
 
 /** { sl, robust, trained } for a class byte, or null. */
 export function classInfo(c) {

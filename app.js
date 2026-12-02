@@ -277,6 +277,19 @@ function step(delta) {
 
 function goView(v) { S.top = clamp(Math.round(v), 1, Math.max(1, viewTotal() - S.visible + 1)); repaint(); }
 
+/**
+ * Warm the order file a view position will land in.  With the filter on, a prediction rank is not
+ * a backbone rank, but 98% of the backbone is label-free so the two differ by under 2% -- close
+ * enough to pick the right file, and picking the wrong one costs one unused 512-byte request.
+ */
+function warmViewRank(v) {
+  if (!v) return;
+  const r = (S.pred && S.hasPred)
+    ? Math.min(D.M.nNonCE, Math.round(v * (D.M.nNonCE / Math.max(1, D.nPred()))))
+    : v;
+  D.warmOrderFor(r);
+}
+
 /** Centre the list on a RAW rank, converting to the current view's numbering. */
 async function goRaw(rank) {
   let v = rank;
@@ -438,6 +451,7 @@ function labelChip(rec) {
 async function showPair(a, b, knownRank) {
   if (a === b) return showGene(a);            // the last line of defence; see parseQuery
   if (a > b) { const t = a; a = b; b = t; }
+  D.warmPairPath();
   const gen = ++S.gen;
   S.sel = { a, b };
   setHash(`#pair=${encodeURIComponent(D.sym(a))},${encodeURIComponent(D.sym(b))}`);
@@ -536,13 +550,11 @@ async function keepScanning(a, b, state, gen, facts) {
   }
 }
 
-/* Data types and their colours, copied verbatim from the figures' palette
-   (rerun_v2/figures/fig5/data/palette.json, which prepare_data.py builds from
-   individual_evaluation/scripts/feature_config.py CATEGORY_COLOR, the main graph's grey from
-   slugmae_experiments/scripts/plot_ablation_dots.py, and the graph -> type map from
-   slugmae_experiments/scripts/plot_ablation_scatter.py CAT_OF).  A data type must wear the same
-   colour here as in Figures 1C, 3E and 5; colouring the bars by SIGN instead, as this panel used
-   to, made the eleven support graphs look like two kinds of thing. */
+/* The eleven support graphs carry six kinds of evidence, and a kind of evidence always wears the
+   same colour, here and everywhere else this project draws it.  The palette is colour-blind safe
+   (Paul Tol's qualitative set) and the main SL graph is deliberately grey, because it is the
+   model's own prior and not an evidence type.  Colouring the bars by SIGN instead, as this panel
+   used to, made the eleven graphs look like two kinds of thing. */
 const TYPE_COLOUR = {
   'Main SL graph': '#BDBDBD',
   'Co-essentiality': '#332288',
@@ -585,7 +597,7 @@ function renderContributions(box, approx) {
     el('div', { class: 't' }, 'Graph contributions'),
     el('div', { class: 'dim', style: 'margin-bottom:4px' },
       `approximate · they add up to ${fLogit(approx.logit)} · colours group the graphs by data `
-      + `type, as in the paper's figures. A term's zero is real — the model has no bias term, so a `
+      + `type. A term's zero is real — the model has no bias term, so a `
       + `graph that contributes nothing contributes 0. Hatched bars, left of the line, are terms `
       + `that push the pair DOWN the ranking.`),
     ...rows);
@@ -793,6 +805,13 @@ const PARTNERS_N = [10, 30];
  */
 function partnerFill(cls) {
   const c = D.classInfo(cls);
+  // A null class byte means "this rank carries no screen label" ONLY when the payload can answer
+  // the question at all.  Without pred_prefix.bin or class.bin every rank reads null, and drawing
+  // that as "no screen measured it" would turn a missing file into a positive claim.
+  if (!c && !D.classAvailable()) {
+    return { fill: 'var(--paper)', stroke: 'var(--rule)', dash: null,
+             what: 'this copy of the data does not say whether a screen measured this pair' };
+  }
   if (!c) return { fill: 'var(--shade)', stroke: 'var(--purple)', dash: null,
                    what: 'no screen of the dataset measured this pair' };
   if (!c.trained) {
@@ -850,27 +869,36 @@ function partnerKey() {
     dot('var(--paper)', 'var(--blue)', '2 2'), 'measured, not used');
 }
 
+function partnersLead(genes) {
+  return genes.length > 1
+    ? `the pairs ${D.sym(genes[0])} and ${D.sym(genes[1])} rank highest in`
+    : `the pairs ${D.sym(genes[0])} ranks highest in`;
+}
+
 function offerPartners(genes, gen) {
   const box = $('partners');
   box.hidden = false;
-  const go = el('button', { class: 'link', type: 'button' },
+  const strip = el('button', { class: 'link', type: 'button' },
     `show the ${PARTNERS_N[0]} best-ranked partners`);
-  go.addEventListener('click', () => {
+  strip.addEventListener('click', () => {
     if (gen !== S.gen) return;
-    loadPartners(genes, PARTNERS_N[0], gen).catch(reportError);
+    loadPartners(genes, PARTNERS_N[0], gen, 'strip').catch(reportError);
+  });
+  const net = el('button', { class: 'link', type: 'button' }, 'draw them as a network');
+  net.addEventListener('click', () => {
+    if (gen !== S.gen) return;
+    loadPartners(genes, PARTNERS_N[0], gen, 'network').catch(reportError);
   });
   box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
-    el('div', { class: 'dim' },
-      genes.length > 1
-        ? `the pairs ${D.sym(genes[0])} and ${D.sym(genes[1])} rank highest in, each on its own`
-        : `the pairs ${D.sym(genes[0])} ranks highest in`),
-    go);
+    el('div', { class: 'dim' }, partnersLead(genes)),
+    strip, el('span', { class: 'dim' }, ' · '), net);
 }
 
-async function loadPartners(genes, n, gen) {
+async function loadPartners(genes, n, gen, mode) {
   const box = $('partners');
   box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
     el('span', { class: 'dim' }, 'reading…'));
+  if (mode === 'network') return loadNetwork(genes, n, gen);
   const strips = [];
   for (const g of genes) {
     const top = (await D.geneTop(g)).slice(0, n);
@@ -896,20 +924,326 @@ async function loadPartners(genes, n, gen) {
       partnerStrip(st.g, st.rows)));
   }
   kids.push(partnerKey());
-  const other = PARTNERS_N.find((v) => v !== n);
-  if (other) {
-    const btn = el('button', { class: 'link small', type: 'button', style: 'margin-top:5px' },
-      `show ${other} instead`);
-    btn.addEventListener('click', () => {
-      if (gen !== S.gen) return;
-      loadPartners(genes, other, gen).catch(reportError);
-    });
-    kids.push(btn);
-  }
+  kids.push(partnerSwitch(genes, n, gen, 'strip'));
   box.replaceChildren(...kids);
 }
 
+/** The "show 30 instead / draw as a network" row that both views carry. */
+function partnerSwitch(genes, n, gen, mode) {
+  const row = el('div', { style: 'margin-top:5px' });
+  const add = (label, nn, mm) => {
+    const b = el('button', { class: 'link small', type: 'button' }, label);
+    b.addEventListener('click', () => {
+      if (gen !== S.gen) return;
+      loadPartners(genes, nn, gen, mm).catch(reportError);
+    });
+    if (row.firstChild) row.appendChild(el('span', { class: 'dim' }, ' · '));
+    row.appendChild(b);
+  };
+  const other = PARTNERS_N.find((v) => v !== n);
+  if (other) add(`show ${other} instead`, other, mode);
+  add(mode === 'network' ? 'back to the strip' : 'draw them as a network', n,
+      mode === 'network' ? 'strip' : 'network');
+  return row;
+}
+
+
+/* ------------------------------------------------- the same partners, drawn as a network */
+
+/**
+ * A gene and its best-ranked partners as a grouped network: every gene drawn once, grouped into
+ * shaded Gene Ontology areas, a line for every pair the drawing is about.
+ *
+ * The edge rule is the whole design.  "Y is among X's 200 best partners" joins almost everything to
+ * almost everything -- measured over 40 genes, 39.5% of all possible partner pairs qualify at 30
+ * partners, and BRCA2's best ten are a COMPLETE graph -- so that rule draws a hairball, not a
+ * network.  Thresholding on rank barely helps (54-58%).  What works is RECIPROCITY: a line between
+ * two partners only when each is among the other's ten best.  Over 57 genes that gives a median of
+ * 10 lines among 30 partners, and 2 among 10 -- sparse enough to read, and it means something
+ * stronger than proximity.
+ *
+ * Costs one 1,600-byte range per gene drawn (top.bin) plus a class lookup per line, so it is behind
+ * a click like everything else here.
+ */
+const NET_PARTNER_K = 10;        // reciprocity window: each must be in the other's K best
+
+function pkey(a, b) { return a < b ? a + ':' + b : b + ':' + a; }
+
+async function networkData(genes, n, gen) {
+  await D.loadGoCat().catch(() => false);
+  if (gen !== S.gen) return null;
+
+  const hubs = genes.slice();
+  const tops = new Map();
+  for (const g of hubs) {
+    tops.set(g, await D.geneTop(g));
+    if (gen !== S.gen) return null;
+  }
+  const partners = [], seen = new Set(hubs);
+  for (const g of hubs) {
+    for (const r of tops.get(g).slice(0, n)) {
+      if (!seen.has(r.partner)) { seen.add(r.partner); partners.push(r.partner); }
+    }
+  }
+  await Promise.all(partners.map(async (g) => { tops.set(g, await D.geneTop(g).catch(() => [])); }));
+  if (gen !== S.gen) return null;
+
+  const rankOf = new Map(), best10 = new Map();
+  for (const [g, list] of tops) {
+    best10.set(g, new Set(list.slice(0, NET_PARTNER_K).map((r) => r.partner)));
+    for (const r of list) rankOf.set(pkey(g, r.partner), r.rank);
+  }
+  // the rank under a partner is the rank of its pair WITH THE GENE THAT WAS OPENED (the better of
+  // the two when a pair was opened), never its best rank with some other node in the drawing
+  const hubRank = new Map();
+  for (const g of hubs) {
+    for (const r of tops.get(g).slice(0, n)) {
+      if (!hubRank.has(r.partner) || r.rank < hubRank.get(r.partner)) hubRank.set(r.partner, r.rank);
+    }
+  }
+
+  const edges = new Map();
+  const put = (a, b, star) => {
+    const k = pkey(a, b);
+    if (!edges.has(k)) edges.set(k, { a, b, rank: rankOf.get(k) || null, star });
+  };
+  for (const g of hubs) for (const r of tops.get(g).slice(0, n)) put(g, r.partner, true);
+  if (hubs.length === 2) put(hubs[0], hubs[1], true);
+  for (let i = 0; i < partners.length; i++) {
+    for (let j = i + 1; j < partners.length; j++) {
+      const a = partners[i], b = partners[j];
+      if (best10.get(a) && best10.get(b) && best10.get(a).has(b) && best10.get(b).has(a)) put(a, b, false);
+    }
+  }
+  const list = [...edges.values()];
+  await Promise.all(list.map(async (e) => {
+    e.cls = e.rank ? await D.classAtRank(e.rank).catch(() => null) : null;
+  }));
+  if (gen !== S.gen) return null;
+
+  return { hubs, partners, edges: list, hubRank, possible: partners.length * (partners.length - 1) / 2 };
+}
+
+/** Andrew's monotone chain, then one polygon whose equal-coloured stroke dilates and rounds it. */
+function hull(points) {
+  const p = points.slice().sort((u, v) => u[0] - v[0] || u[1] - v[1]);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const q of p) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  const upper = [];
+  for (let i = p.length - 1; i >= 0; i--) {
+    const q = p[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+    upper.push(q);
+  }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+
+function networkSvg(d, W) {
+  const H = Math.round(W * 0.9);
+  const cx = W / 2, cy = H / 2;
+  const PADR = 78;                                     // room for the outer ring's labels
+  const R = Math.max(90, Math.min(W, H) / 2 - PADR);
+
+  // size by rank, on the same normalised log scale the strip uses
+  const ranks = d.partners.map((g) => d.hubRank.get(g)).filter((r) => r);
+  const us = ranks.map((r) => Math.log10(Math.max(1, r)));
+  const lo = us.length ? Math.min(...us) : 0, hi = us.length ? Math.max(...us) : 1;
+  const radius = (g) => {
+    if (d.hubs.includes(g)) return 13;
+    const r = d.hubRank.get(g);
+    if (!r) return 8;
+    const t = hi > lo ? (hi - Math.log10(r)) / (hi - lo) : 1;
+    return 7 + 9 * t;
+  };
+
+  // group the partners into GO areas, biggest sector first, starting at the top
+  const groups = new Map();
+  for (const g of d.partners) {
+    const c = D.goCat(g);
+    const k = c ? c.i : -2;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(g);
+  }
+  const order = [...groups.entries()].sort((u, v) => v[1].length - u[1].length || u[0] - v[0]);
+  const slots = d.partners.length + order.length;
+  const pos = new Map();
+  const mid = new Map();                               // group -> the bearing of its own sector
+  let ang = -Math.PI / 2;
+  for (const [k, members] of order) {
+    const span = 2 * Math.PI * (members.length + 1) / Math.max(1, slots);
+    const pad = Math.min(0.22, span / 3.2);            // keeps neighbouring areas apart
+    mid.set(k, ang + span / 2);
+    const a0 = ang + pad, a1 = ang + span - pad;
+    members.sort((u, v) => (d.hubRank.get(u) || 1e12) - (d.hubRank.get(v) || 1e12));
+    // A sector gets as many rings as it needs: one gene every ~40 units of arc keeps the names
+    // apart, and a category with fifteen members in it (TMED9 has one) is otherwise a pile.
+    const arc = Math.max(1, (a1 - a0)) * R;
+    const perRing = Math.max(3, Math.min(members.length, Math.round(arc / 46)));
+    const rings = Math.ceil(members.length / perRing);
+    members.forEach((g, i) => {
+      const ring = Math.floor(i / perRing);
+      const inRing = members.slice(ring * perRing, (ring + 1) * perRing).length;
+      const j = i - ring * perRing;
+      const t = inRing === 1 ? 0.5 : j / (inRing - 1);
+      const shrink = ring / Math.max(1, rings);            // inner rings cover less arc
+      const b0 = a0 + (a1 - a0) * shrink * 0.12, b1 = a1 - (a1 - a0) * shrink * 0.12;
+      const a = b0 + (b1 - b0) * t;
+      const rr = R - ring * 42;
+      pos.set(g, [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]);
+    });
+    ang += span;
+  }
+  d.hubs.forEach((g, i) => {
+    const dx = d.hubs.length === 1 ? 0 : (i === 0 ? -48 : 48);
+    pos.set(g, [cx + dx, cy]);
+  });
+
+  const kids = [];
+
+  // 1. the shaded areas, under everything
+  for (const [k, members] of order) {
+    const pts = [];
+    for (const g of members) {
+      const [x, y] = pos.get(g), rr = radius(g) + 3;
+      for (let i = 0; i < 14; i++) {
+        const a = (2 * Math.PI * i) / 14;
+        pts.push([x + rr * Math.cos(a), y + rr * Math.sin(a)]);
+      }
+    }
+    const h = hull(pts);
+    const name = k === -2 ? 'no category here'
+      : (D.goCat(members[0]) || {}).name || 'category';
+    const common = { fill: 'var(--shade)', stroke: 'var(--shade)', 'stroke-width': 13,
+                     'stroke-linejoin': 'round', 'paint-order': 'stroke' };
+    if (h.length >= 3) {
+      kids.push(sv('polygon', { points: h.map((q) => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' '), ...common },
+        sv('title', { text: name })));
+    } else {
+      const [x, y] = pos.get(members[0]);
+      kids.push(sv('circle', { cx: x, cy: y, r: radius(members[0]) + 3, ...common },
+        sv('title', { text: name })));
+    }
+    // the area's name on its OWN sector bearing, not the centroid of its genes: the centroid can
+    // point straight at a neighbouring gene's label, and did.
+    const a = mid.has(k) ? mid.get(k) : 0;
+    const ux = Math.cos(a), uy = Math.sin(a);
+    kids.push(sv('text', {
+      x: cx + ux * (R + 52), y: cy + uy * (R + 52) + 3,
+      'text-anchor': ux > 0.3 ? 'start' : ux < -0.3 ? 'end' : 'middle',
+      class: 'ar', text: name,
+    }));
+  }
+
+  // 2. the lines
+  for (const e of d.edges.slice().sort((u, v) => (v.rank || 1e12) - (u.rank || 1e12))) {
+    const p1 = pos.get(e.a), p2 = pos.get(e.b);
+    if (!p1 || !p2) continue;
+    const c = D.classInfo(e.cls);
+    const col = c ? (c.sl ? 'var(--purple)' : 'var(--blue)') : 'var(--rule)';
+    // stop the line at each circle rather than running it under them
+    const dx = p2[0] - p1[0], dy = p2[1] - p1[1], len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const r1 = radius(e.a) + 1.5, r2 = radius(e.b) + 1.5;
+    if (len <= r1 + r2 + 2) continue;
+    kids.push(sv('line', {
+      x1: p1[0] + ux * r1, y1: p1[1] + uy * r1,
+      x2: p2[0] - ux * r2, y2: p2[1] - uy * r2, stroke: col,
+      'stroke-width': e.star ? 1.2 : 1,
+      'stroke-dasharray': c && !c.robust ? '3 2' : null,
+      opacity: e.star ? 0.85 : 0.75,
+    }, sv('title', {
+      text: `${D.sym(e.a)} — ${D.sym(e.b)}`
+        + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '')
+        + ' · ' + (c ? `a screen reported ${c.sl ? 'SL' : 'not SL'} (${c.robust ? 'robust' : 'lenient'})`
+                     : 'no screen of the dataset measured this pair'),
+    })));
+  }
+
+  // 3. the genes
+  for (const g of d.hubs.concat(d.partners)) {
+    const [x, y] = pos.get(g);
+    const isHub = d.hubs.includes(g);
+    const f = isHub ? { fill: 'var(--paper)', stroke: 'var(--ink)', dash: null, what: 'the gene you opened' }
+                    : partnerFill(null);
+    const rr = radius(g);
+    const cat = D.goCat(g);
+    const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
+      'aria-label': isHub ? `${D.sym(g)}, the gene you opened`
+                          : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}` },
+      sv('circle', { cx: x, cy: y, r: rr, fill: f.fill, stroke: f.stroke,
+                     'stroke-width': isHub ? 2 : 1.2, 'stroke-dasharray': f.dash }),
+      sv('text', { x, y: y + rr + 11, 'text-anchor': 'middle', class: 'bl', text: D.sym(g) }),
+      isHub ? null : sv('text', { x, y: y + rr + 20, 'text-anchor': 'middle', class: 'br',
+                                  text: INT.format(d.hubRank.get(g) || 0) }),
+      sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}` }));
+    if (!isHub) {
+      const open = () => showPair(d.hubs[0], g, d.hubRank.get(g) || undefined).catch(reportError);
+      node.addEventListener('click', open);
+      node.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+      });
+    }
+    kids.push(node);
+  }
+
+  return sv('svg', { class: 'net', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img',
+    'aria-label': `${d.hubs.concat(d.partners).length} genes and ${d.edges.length} lines` }, kids);
+}
+
+/**
+ * Pull the area names back inside the box once they are measurable.  A name sits on its sector's
+ * bearing, which for a sector pointing east or west puts a 23-character label half outside the
+ * drawing, where the page clips it.  Text width is not knowable before layout, so this runs after
+ * the SVG is in the document.
+ */
+function fitAreaLabels(svg, W, H) {
+  for (const t of svg.querySelectorAll('text.ar')) {
+    let b = t.getBBox();
+    if (!b.width) continue;
+    if (b.x < 4) t.setAttribute('x', String(Number(t.getAttribute('x')) + (4 - b.x)));
+    else if (b.x + b.width > W - 4) {
+      t.setAttribute('x', String(Number(t.getAttribute('x')) - (b.x + b.width - (W - 4))));
+    }
+    b = t.getBBox();
+    if (b.y < 2) t.setAttribute('y', String(Number(t.getAttribute('y')) + (2 - b.y)));
+    else if (b.y + b.height > H - 2) {
+      t.setAttribute('y', String(Number(t.getAttribute('y')) - (b.y + b.height - (H - 2))));
+    }
+  }
+}
+
+async function loadNetwork(genes, n, gen) {
+  const box = $('partners');
+  const d = await networkData(genes, n, gen);
+  if (!d || gen !== S.gen) return;
+  const W = Math.max(320, Math.min(760, Math.round(box.getBoundingClientRect().width) || 600));
+  const recip = d.edges.filter((e) => !e.star).length;
+  const nodes = d.hubs.length + d.partners.length;
+  const svg = networkSvg(d, W);
+  box.replaceChildren(
+    el('div', { class: 't' }, 'Best-ranked partners'),
+    el('div', { class: 'dim' },
+      `${partnersLead(genes)} · ${nodes} genes, each drawn once, grouped by what they are annotated `
+      + `to do · click a gene to open its pair`),
+    svg,
+    el('div', { class: 'key' },
+      `a line is a pair, not a known interaction: ${d.edges.length - recip} join a gene to one of its `
+      + `${n} best-ranked partners, and ${recip} of ${INT.format(d.possible)} possible partner pairs are `
+      + `drawn because each of the two is among the other's ${NET_PARTNER_K} best · `
+      + `circle size is rank, biggest first · purple and blue mark the pairs a screen of the dataset `
+      + `measured, SL and not SL, dashed when the label is lenient`),
+    partnerSwitch(genes, n, gen, 'network'));
+  fitAreaLabels(svg, W, Math.round(W * 0.9));
+}
+
 async function showGene(g) {
+  D.warmPairPath();
   const gen = ++S.gen;
   S.sel = null;
   setHash(`#gene=${D.sym(g)}`);
@@ -1082,6 +1416,12 @@ function setupSearch() {
     } else if (e.key === 'Escape') { close(); }
   });
 
+  // same idea, a keystroke earlier
+  $('jump').addEventListener('input', () => {
+    const v = Number(String($('jump').value).replace(/[^0-9]/g, ''));
+    if (v) warmViewRank(v);
+  });
+
   $('jump').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     const v = Number(String($('jump').value).replace(/[^0-9]/g, ''));
@@ -1150,7 +1490,14 @@ function wire() {
     sc.addEventListener(ev, () => { touchY = null; }, { passive: true });
   }
 
-  $('pos').addEventListener('input', (e) => goView(Number(e.target.value)));
+  // The slider fires while it is still being dragged, so the order file the thumb is over can be
+  // pulled to the edge during the gesture instead of after it: a cold 56 MB object costs 1.6-2.0 s
+  // on its first range, and that is the whole stall the reader would otherwise see on release.
+  $('pos').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    goView(v);
+    warmViewRank(v);
+  });
 
   // One handler for the page.  The arrows always act on the list -- stepping the open pair to
   // the next one, or scrolling when nothing is open -- and never scroll the document.
@@ -1214,11 +1561,11 @@ async function main() {
 
   if (!fromHash()) repaint();
 
-  // The page is usable now.  Pull the big objects to the CDN edge in the background so the first
-  // scroll past rank 8192, the first pair and the first graph panel do not pay the cold-object
-  // stall that head.bin exists to avoid.
-  if ('requestIdleCallback' in window) requestIdleCallback(() => D.warmBigFiles(), { timeout: 2500 });
-  else setTimeout(() => D.warmBigFiles(), 800);
+  // The page is usable now.  Warm what the LIST can reach, and nothing else: a visitor who only
+  // reads the first screenful should not make the origin push 900 MB to the edge.  The files a
+  // selected gene or pair reaches are warmed when one is opened (see showPair / showGene).
+  if ('requestIdleCallback' in window) requestIdleCallback(() => D.warmScrollPath(), { timeout: 2500 });
+  else setTimeout(() => D.warmScrollPath(), 800);
 
   if (D.notes.rangeIgnored) {
     note('This server ignored the byte-range request, so the whole file was downloaded. '
