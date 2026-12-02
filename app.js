@@ -1044,146 +1044,371 @@ function hull(points) {
   return lower.concat(upper);
 }
 
+/* --------------------------------------------------------------------------------- the drawing
+ * Drawn the way the top-predictions network of the paper is drawn, so that a reader who has seen
+ * one recognises the other: every gene once, as a WHITE circle fitted to its own italic name, the
+ * name inside it; the genes of a GO category on a soft grey area with the category's name in bold
+ * on top of it; straight lines between circle centres, clipped at the circles.
+ *
+ * The published figure places all that with 70,000 annealing steps over 16 seeds and a set of hard
+ * constraints.  That does not belong in a click handler, so the positions here come from a small
+ * deterministic force layout instead: springs on the drawn pairs, a pull to the centroid of the
+ * gene's own category, repulsion everywhere, and a hard separation that is wider between two
+ * categories than inside one (which is what keeps the grey areas apart).  No random numbers --
+ * the seed positions are a golden-angle spiral per category -- so a gene's drawing is the same on
+ * every visit.
+ */
+const NET_FS = 9.5;          // gene name, px, italic
+const NET_CAP = 6.9;         // cap height of the name at NET_FS
+const NET_INK_PAD = 3.6;     // white between the name and the inner edge of the outline
+const AREA_FS = 11;          // category name, bold
+const AREA_HALO = 9;         // grey around the circles and the category name
+const AREA_PAD = 5;          // category name box -> the highest circle of its area
+const GENE_GAP = 8;          // between two circles of one category
+const PAIR_GAP = 17;         // spring target between the two circles of a drawn pair
+const CAT_GAP = 24;          // between circles of different categories
+const CAT_SEP = 26;          // white between two grey areas (enforced on the areas, not the circles)
+
+/* Text has to be measured before anything can be placed, and getBBox needs the element in the
+ * document.  A canvas measures the same glyphs at the same size without one. */
+let _mctx = null, _mfam = '';
+function measure(s, size, weight, style) {
+  if (!_mctx) {
+    _mctx = document.createElement('canvas').getContext('2d');
+    _mfam = getComputedStyle(document.body).fontFamily || 'Helvetica, Arial, sans-serif';
+  }
+  _mctx.font = `${style || 'normal'} ${weight || 'normal'} ${size}px ${_mfam}`;
+  return _mctx.measureText(s).width;
+}
+
+/** Circle radius: the name's own ink, NET_INK_PAD of white, then the outline. */
+function netRadius(sym) {
+  const w = measure(sym, NET_FS, 'normal', 'italic');
+  return Math.max(12.5, Math.hypot(w / 2, NET_CAP / 2) + NET_INK_PAD);
+}
+
+/* One pen per screen-label class, strongest first, used for a gene's outline and for a line alike
+ * (as the figure uses one colour for the edge, the list dot and the gene outline).  A gene's
+ * outline is the strongest class among the lines that touch it. */
+const NET_PEN = [
+  { col: 'var(--purple)', w: 2.0, dash: null,  what: 'SL in training, robust' },
+  { col: 'var(--purple)', w: 1.4, dash: null,  what: 'SL in training, lenient' },
+  { col: 'var(--blue)',   w: 1.5, dash: null,  what: 'not SL in training, robust' },
+  { col: 'var(--blue)',   w: 1.1, dash: null,  what: 'not SL in training, lenient' },
+  { col: 'var(--blue)',   w: 0.9, dash: '2 2', what: 'measured as not SL (lenient), not used in training' },
+  { col: 'var(--rule)',   w: 0.8, dash: null,  what: 'no screen of the dataset measured this pair' },
+  { col: 'var(--rule)',   w: 0.8, dash: null,  what: 'this copy of the data does not say whether a screen measured this pair' },
+];
+function penOf(cls) {
+  const c = D.classInfo(cls);
+  if (!c) return D.classAvailable() ? 5 : 6;
+  if (c.sl) return c.robust ? 0 : 1;
+  if (!c.trained) return 4;
+  return c.robust ? 2 : 3;
+}
+
+/**
+ * Positions, deterministic, radii fixed.  Four things act at once:
+ *   * a spring on each drawn pair INSIDE a category, pulling its two genes to a readable gap;
+ *   * a pull of every gene to the centroid of its own category, strong, so an area stays a blob;
+ *   * a pull between two CATEGORIES for every line that runs between them -- on the categories as
+ *     wholes, never on the two genes, or one gene with a far partner drags its whole area across
+ *     the drawing and leaves a sliver of grey behind it (it did);
+ *   * hard separation, between two circles and, treating each category as one disc that has to
+ *     hold its genes AND its name, between two areas.
+ * Everything cools to zero, and the last pass separates only, so no circle ends up under another.
+ */
+function netLayout(nodes, rad, catOf, groups, edges, labHalf) {
+  const N = nodes.length;
+  const ix = new Map(nodes.map((g, i) => [g, i]));
+  const X = new Float64Array(N), Y = new Float64Array(N);
+  const R = nodes.map((g) => rad.get(g));
+  const C = nodes.map((g) => catOf.get(g));
+  const gk = [...groups.keys()];
+  const gi = new Map(gk.map((k, i) => [k, i]));
+  const member = gk.map((k) => groups.get(k).map((g) => ix.get(g)));
+  const labR = gk.map((k) => labHalf.get(k) || 0);
+
+  // seed: the categories on a ring, their members on a golden-angle spiral inside it
+  const ring = gk.length < 2 ? 0 : 46 + 26 * Math.sqrt(N);
+  gk.forEach((k, j) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * j) / gk.length;
+    const ms = groups.get(k);
+    const gx = ring * Math.cos(a), gy = ring * Math.sin(a);
+    const spread = 14 + 14 * Math.sqrt(ms.length);
+    ms.forEach((g, i) => {
+      const t = i * 2.39996323;
+      const rr = spread * Math.sqrt((i + 0.6) / ms.length);
+      X[ix.get(g)] = gx + rr * Math.cos(t);
+      Y[ix.get(g)] = gy + rr * Math.sin(t);
+    });
+  });
+
+  const inLinks = [], between = new Map();
+  for (const e of edges) {
+    const i = ix.get(e.a), j = ix.get(e.b);
+    if (i === undefined || j === undefined) continue;
+    if (C[i] === C[j]) { inLinks.push([i, j]); continue; }
+    const u = gi.get(C[i]), v = gi.get(C[j]);
+    const k = u < v ? u * 1000 + v : v * 1000 + u;
+    between.set(k, (between.get(k) || 0) + 1);
+  }
+  const pull = [...between].map(([k, w]) => [Math.floor(k / 1000), k % 1000, Math.min(6, w)]);
+
+  /** Every category as one disc: centre, and the radius that holds its genes and its own name. */
+  const discs = () => member.map((ms, mi) => {
+    let sx = 0, sy = 0;
+    for (const i of ms) { sx += X[i]; sy += Y[i]; }
+    sx /= ms.length; sy /= ms.length;
+    let rr = 0;
+    for (const i of ms) rr = Math.max(rr, Math.hypot(X[i] - sx, Y[i] - sy) + R[i]);
+    return [sx, sy, Math.max(rr, labR[mi]) + AREA_HALO + AREA_FS];
+  });
+  const shift = (mi, dx, dy) => { for (const i of member[mi]) { X[i] += dx; Y[i] += dy; } };
+
+  const IT = 560;
+  for (let it = 0; it <= IT; it++) {
+    const a = it < IT ? 1 - it / IT : 0;              // the last pass separates only
+    if (a > 0) {
+      for (const [i, j] of inLinks) {
+        const dx = X[j] - X[i], dy = Y[j] - Y[i];
+        const L = Math.hypot(dx, dy) || 0.01;
+        const f = 0.08 * a * (L - (R[i] + R[j] + PAIR_GAP)) / L;
+        X[i] += dx * f; Y[i] += dy * f; X[j] -= dx * f; Y[j] -= dy * f;
+      }
+      const c0 = discs();
+      for (let mi = 0; mi < member.length; mi++) {
+        const [sx, sy] = c0[mi];
+        for (const i of member[mi]) { X[i] += (sx - X[i]) * 0.11 * a; Y[i] += (sy - Y[i]) * 0.11 * a; }
+      }
+      for (const [u, v, w] of pull) {
+        const dx = c0[v][0] - c0[u][0], dy = c0[v][1] - c0[u][1];
+        const L = Math.hypot(dx, dy) || 0.01;
+        const want = c0[u][2] + c0[v][2] + CAT_SEP;
+        if (L > want) {
+          const f = 0.013 * a * w * (L - want) / L;
+          shift(u, dx * f, dy * f); shift(v, -dx * f, -dy * f);
+        }
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      for (let j = i + 1; j < N; j++) {
+        let dx = X[j] - X[i], dy = Y[j] - Y[i];
+        let L = Math.hypot(dx, dy);
+        if (L < 1e-6) { dx = (i % 2 ? 1 : -1) * 0.8; dy = ((i + j) % 2 ? 1 : -1) * 0.8; L = 1.13; }
+        const want = R[i] + R[j] + (C[i] === C[j] ? GENE_GAP : CAT_GAP);
+        if (L < want) {
+          const p = (want - L) / L / 2;
+          X[i] -= dx * p; Y[i] -= dy * p; X[j] += dx * p; Y[j] += dy * p;
+        } else if (a > 0 && C[i] === C[j] && L < want + 150) {
+          const f = 22 * a / (L * L);                 // spread one category's own genes
+          X[i] -= dx * f; Y[i] -= dy * f; X[j] += dx * f; Y[j] += dy * f;
+        }
+      }
+    }
+    for (let p = 0; p < 2; p++) {
+      const c = discs();
+      for (let u = 0; u < c.length; u++) {
+        for (let v = u + 1; v < c.length; v++) {
+          let dx = c[v][0] - c[u][0], dy = c[v][1] - c[u][1];
+          let L = Math.hypot(dx, dy);
+          if (L < 1e-6) { dx = 1; dy = 0.31; L = 1.047; }
+          const want = c[u][2] + c[v][2] + CAT_SEP;
+          if (L < want) {
+            const sh = (want - L) / L / 2;
+            shift(u, -dx * sh, -dy * sh); shift(v, dx * sh, dy * sh);
+          }
+        }
+      }
+    }
+  }
+  const pos = new Map();
+  nodes.forEach((g, i) => pos.set(g, [X[i], Y[i]]));
+  return pos;
+}
+
+
+function rectsHit(a, b, pad) {
+  return a.x0 - pad < b.x1 && b.x0 - pad < a.x1 && a.y0 - pad < b.y1 && b.y0 - pad < a.y1;
+}
+
 function networkSvg(d, W) {
-  const H = Math.round(W * 0.9);
-  const cx = W / 2, cy = H / 2;
-  const PADR = 78;                                     // room for the outer ring's labels
-  const R = Math.max(90, Math.min(W, H) / 2 - PADR);
+  const nodes = d.hubs.concat(d.partners);
+  const rad = new Map(nodes.map((g) => [g, netRadius(D.sym(g))]));
 
-  // size by rank, on the same normalised log scale the strip uses
-  const ranks = d.partners.map((g) => d.hubRank.get(g)).filter((r) => r);
-  const us = ranks.map((r) => Math.log10(Math.max(1, r)));
-  const lo = us.length ? Math.min(...us) : 0, hi = us.length ? Math.max(...us) : 1;
-  const radius = (g) => {
-    if (d.hubs.includes(g)) return 13;
-    const r = d.hubRank.get(g);
-    if (!r) return 8;
-    const t = hi > lo ? (hi - Math.log10(r)) / (hi - lo) : 1;
-    return 7 + 9 * t;
-  };
+  // the outline of a gene is the strongest class among the lines that touch it
+  const strongest = new Map(nodes.map((g) => [g, 6]));
+  for (const e of d.edges) {
+    const p = penOf(e.cls);
+    for (const g of [e.a, e.b]) if (p < strongest.get(g)) strongest.set(g, p);
+  }
 
-  // group the partners into GO areas, biggest sector first, starting at the top
-  const groups = new Map();
-  for (const g of d.partners) {
+  const catOf = new Map(), groups = new Map();
+  for (const g of nodes) {
     const c = D.goCat(g);
     const k = c ? c.i : -2;
+    catOf.set(g, k);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(g);
   }
+  // biggest category first, and a stable order inside it, so the seed never depends on insertion
   const order = [...groups.entries()].sort((u, v) => v[1].length - u[1].length || u[0] - v[0]);
-  const slots = d.partners.length + order.length;
-  const pos = new Map();
-  const mid = new Map();                               // group -> the bearing of its own sector
-  let ang = -Math.PI / 2;
-  for (const [k, members] of order) {
-    const span = 2 * Math.PI * (members.length + 1) / Math.max(1, slots);
-    const pad = Math.min(0.22, span / 3.2);            // keeps neighbouring areas apart
-    mid.set(k, ang + span / 2);
-    const a0 = ang + pad, a1 = ang + span - pad;
-    members.sort((u, v) => (d.hubRank.get(u) || 1e12) - (d.hubRank.get(v) || 1e12));
-    // A sector gets as many rings as it needs: one gene every ~40 units of arc keeps the names
-    // apart, and a category with fifteen members in it (TMED9 has one) is otherwise a pile.
-    const arc = Math.max(1, (a1 - a0)) * R;
-    const perRing = Math.max(3, Math.min(members.length, Math.round(arc / 46)));
-    const rings = Math.ceil(members.length / perRing);
-    members.forEach((g, i) => {
-      const ring = Math.floor(i / perRing);
-      const inRing = members.slice(ring * perRing, (ring + 1) * perRing).length;
-      const j = i - ring * perRing;
-      const t = inRing === 1 ? 0.5 : j / (inRing - 1);
-      const shrink = ring / Math.max(1, rings);            // inner rings cover less arc
-      const b0 = a0 + (a1 - a0) * shrink * 0.12, b1 = a1 - (a1 - a0) * shrink * 0.12;
-      const a = b0 + (b1 - b0) * t;
-      const rr = R - ring * 42;
-      pos.set(g, [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]);
-    });
-    ang += span;
+  const G = new Map(order.map(([k, ms]) => [k, ms.slice().sort(
+    (u, v) => (d.hubRank.get(u) || 0) - (d.hubRank.get(v) || 0) || D.sym(u).localeCompare(D.sym(v)))]));
+
+  // the category names are measured before the layout: an area has to hold its own name, and a
+  // name is routinely wider than the genes under it ("Cell cycle & signaling" over two circles)
+  const areaName = new Map([...G.keys()].map((k) =>
+    [k, k === -2 ? 'not annotated' : ((D.goCat(G.get(k)[0]) || {}).name || 'category')]));
+  const labHalf = new Map([...areaName].map(([k, nm]) => [k, measure(nm, AREA_FS, 'bold', 'normal') / 2]));
+
+  const pos = netLayout(nodes, rad, catOf, G, d.edges, labHalf);
+
+  // ----- the areas and their names, placed in the layout's own coordinates
+  const areas = [];
+  for (const [k, ms] of G) {
+    let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity, sx = 0;
+    const pts = [], discs = [];
+    for (const g of ms) {
+      const [x, y] = pos.get(g), rr = rad.get(g) + AREA_HALO;
+      sx += x;
+      minx = Math.min(minx, x - rr); maxx = Math.max(maxx, x + rr);
+      miny = Math.min(miny, y - rr); maxy = Math.max(maxy, y + rr);
+      discs.push({ x0: x - rr, x1: x + rr, y0: y - rr, y1: y + rr });
+      for (let i = 0; i < 16; i++) {
+        const t = (2 * Math.PI * i) / 16;
+        pts.push([x + rr * Math.cos(t), y + rr * Math.sin(t)]);
+      }
+    }
+    const tw = labHalf.get(k) * 2;
+    // keep the name over its own genes, unless it is wider than they are: then centre it
+    const mx = sx / ms.length;
+    const cx = tw >= maxx - minx ? mx : clamp(mx, minx + tw / 2, maxx - tw / 2);
+    areas.push({ k, name: areaName.get(k), ms, pts, discs, tw, cx, minx, maxx, miny, maxy });
   }
-  d.hubs.forEach((g, i) => {
-    const dx = d.hubs.length === 1 ? 0 : (i === 0 ? -48 : 48);
-    pos.set(g, [cx + dx, cy]);
-  });
+  const labBox = (A, base) => ({ x0: A.cx - A.tw / 2, x1: A.cx + A.tw / 2,
+                                 y0: base - AREA_FS * 0.76, y1: base + 2 });
+  /* The figure puts a category's name on top of its area, and arranges the areas so that there is
+   * room for it.  Here the areas are placed first, so for an area that sits under another one the
+   * top is taken and the name would land on a neighbour's grey.  Each name therefore goes on
+   * whichever of the two sides of its own area is freer, and only then is nudged clear. */
+  const crowding = (A, box) => {
+    let c = 0;
+    for (const B of areas) {
+      if (B === A) continue;
+      for (const r of B.discs) {
+        const w = Math.min(box.x1, r.x1) - Math.max(box.x0, r.x0);
+        const h = Math.min(box.y1, r.y1) - Math.max(box.y0, r.y0);
+        if (w > 0 && h > 0) c += w * h;
+      }
+    }
+    return c;
+  };
+  for (const A of areas) {
+    const up = A.miny - AREA_PAD, down = A.maxy + AREA_PAD + AREA_FS * 0.76;
+    const cu = crowding(A, labBox(A, up)), cd = crowding(A, labBox(A, down));
+    A.up = cu <= cd;                                   // ties go to the top, as the figure does
+    A.base = A.up ? up : down;
+    A.box = labBox(A, A.base);
+  }
+  // then clear of another area's genes, and of another name, in that same direction
+  for (let pass = 0; pass < 8; pass++) {
+    let moved = false;
+    for (const A of areas) {
+      const dir = A.up ? -1 : 1;
+      let step = 0;
+      for (const B of areas) {
+        if (B === A) continue;
+        for (const r of B.discs) {
+          if (rectsHit(A.box, r, 2)) {
+            step = Math.max(step, A.up ? A.box.y1 - r.y0 + 4 : r.y1 - A.box.y0 + 4);
+          }
+        }
+        if (rectsHit(A.box, B.box, 3)) {
+          step = Math.max(step, A.up ? A.box.y1 - B.box.y0 + 4 : B.box.y1 - A.box.y0 + 4);
+        }
+      }
+      if (step > 0.5) {
+        A.base += dir * step; A.box.y0 += dir * step; A.box.y1 += dir * step; moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  for (const A of areas) {
+    const p = 4;
+    A.pts.push([A.box.x0 - p, A.box.y0 - p], [A.box.x1 + p, A.box.y0 - p],
+               [A.box.x1 + p, A.box.y1 + p], [A.box.x0 - p, A.box.y1 + p]);
+    A.hull = hull(A.pts);
+  }
+
+  // ----- the box: the drawing keeps its own scale, the viewBox follows it
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const A of areas) for (const [x, y] of A.hull) {
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+  }
+  const M = 8;
+  x0 -= M; y0 -= M; x1 += M; y1 += M;
+  const bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
 
   const kids = [];
 
-  // 1. the shaded areas, under everything
-  for (const [k, members] of order) {
-    const pts = [];
-    for (const g of members) {
-      const [x, y] = pos.get(g), rr = radius(g) + 3;
-      for (let i = 0; i < 14; i++) {
-        const a = (2 * Math.PI * i) / 14;
-        pts.push([x + rr * Math.cos(a), y + rr * Math.sin(a)]);
-      }
-    }
-    const h = hull(pts);
-    const name = k === -2 ? 'no category here'
-      : (D.goCat(members[0]) || {}).name || 'category';
-    const common = { fill: 'var(--shade)', stroke: 'var(--shade)', 'stroke-width': 13,
+  // 1. the grey areas, under everything
+  for (const A of areas) {
+    const common = { fill: 'var(--area)', stroke: 'var(--area)', 'stroke-width': 7,
                      'stroke-linejoin': 'round', 'paint-order': 'stroke' };
-    if (h.length >= 3) {
-      kids.push(sv('polygon', { points: h.map((q) => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' '), ...common },
-        sv('title', { text: name })));
-    } else {
-      const [x, y] = pos.get(members[0]);
-      kids.push(sv('circle', { cx: x, cy: y, r: radius(members[0]) + 3, ...common },
-        sv('title', { text: name })));
-    }
-    // the area's name on its OWN sector bearing, not the centroid of its genes: the centroid can
-    // point straight at a neighbouring gene's label, and did.
-    const a = mid.has(k) ? mid.get(k) : 0;
-    const ux = Math.cos(a), uy = Math.sin(a);
-    kids.push(sv('text', {
-      x: cx + ux * (R + 52), y: cy + uy * (R + 52) + 3,
-      'text-anchor': ux > 0.3 ? 'start' : ux < -0.3 ? 'end' : 'middle',
-      class: 'ar', text: name,
-    }));
+    kids.push(A.hull.length >= 3
+      ? sv('polygon', { points: A.hull.map((q) => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' '), ...common },
+          sv('title', { text: A.name }))
+      : sv('circle', { cx: pos.get(A.ms[0])[0], cy: pos.get(A.ms[0])[1],
+                       r: rad.get(A.ms[0]) + AREA_HALO, ...common }, sv('title', { text: A.name })));
   }
-
-  // 2. the lines
-  for (const e of d.edges.slice().sort((u, v) => (v.rank || 1e12) - (u.rank || 1e12))) {
+  // 2. the lines, weakest first so a measured pair is never hidden under an unmeasured one
+  for (const e of d.edges.slice().sort((u, v) => penOf(v.cls) - penOf(u.cls))) {
     const p1 = pos.get(e.a), p2 = pos.get(e.b);
     if (!p1 || !p2) continue;
-    const c = D.classInfo(e.cls);
-    const col = c ? (c.sl ? 'var(--purple)' : 'var(--blue)') : 'var(--rule)';
-    // stop the line at each circle rather than running it under them
+    const pen = NET_PEN[penOf(e.cls)];
     const dx = p2[0] - p1[0], dy = p2[1] - p1[1], len = Math.hypot(dx, dy) || 1;
     const ux = dx / len, uy = dy / len;
-    const r1 = radius(e.a) + 1.5, r2 = radius(e.b) + 1.5;
+    const r1 = rad.get(e.a) + 1, r2 = rad.get(e.b) + 1;
     if (len <= r1 + r2 + 2) continue;
     kids.push(sv('line', {
-      x1: p1[0] + ux * r1, y1: p1[1] + uy * r1,
-      x2: p2[0] - ux * r2, y2: p2[1] - uy * r2, stroke: col,
-      'stroke-width': e.star ? 1.2 : 1,
-      'stroke-dasharray': c && !c.robust ? '3 2' : null,
-      opacity: e.star ? 0.85 : 0.75,
+      x1: p1[0] + ux * r1, y1: p1[1] + uy * r1, x2: p2[0] - ux * r2, y2: p2[1] - uy * r2,
+      stroke: pen.col, 'stroke-width': Math.max(0.8, pen.w * 0.8), 'stroke-dasharray': pen.dash,
+      'stroke-linecap': 'round',
     }, sv('title', {
       text: `${D.sym(e.a)} — ${D.sym(e.b)}`
-        + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '')
-        + ' · ' + (c ? `a screen reported ${c.sl ? 'SL' : 'not SL'} (${c.robust ? 'robust' : 'lenient'})`
-                     : 'no screen of the dataset measured this pair'),
+        + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '') + ' · ' + pen.what,
     })));
   }
 
-  // 3. the genes
-  for (const g of d.hubs.concat(d.partners)) {
+  // 3. the category names, over the lines: the published figure forbids an edge from crossing one
+  //    outright, which a search of 70,000 steps can do and a click handler cannot, so the name
+  //    carries a halo of its own grey instead and the lines stop at it
+  for (const A of areas) {
+    kids.push(sv('text', { x: A.cx, y: A.base, 'text-anchor': 'middle', class: 'ar', text: A.name }));
+  }
+
+  // 4. the genes: white, the name inside, the outline carrying the strongest class it is part of
+  for (const g of nodes) {
     const [x, y] = pos.get(g);
     const isHub = d.hubs.includes(g);
-    const f = isHub ? { fill: 'var(--paper)', stroke: 'var(--ink)', dash: null, what: 'the gene you opened' }
-                    : partnerFill(null);
-    const rr = radius(g);
+    const pen = NET_PEN[strongest.get(g)];
+    const rr = rad.get(g);
     const cat = D.goCat(g);
-    const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
-      'aria-label': isHub ? `${D.sym(g)}, the gene you opened`
-                          : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}` },
-      sv('circle', { cx: x, cy: y, r: rr, fill: f.fill, stroke: f.stroke,
-                     'stroke-width': isHub ? 2 : 1.2, 'stroke-dasharray': f.dash }),
-      sv('text', { x, y: y + rr + 11, 'text-anchor': 'middle', class: 'bl', text: D.sym(g) }),
-      isHub ? null : sv('text', { x, y: y + rr + 20, 'text-anchor': 'middle', class: 'br',
-                                  text: INT.format(d.hubRank.get(g) || 0) }),
-      sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}` }));
+    const rank = d.hubRank.get(g);
+    const node = sv('g', { class: 'nd' + (isHub ? ' hub' : ''), tabindex: isHub ? null : '0',
+      role: isHub ? null : 'button',
+      'aria-label': isHub ? null
+        : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}${rank ? `, rank ${INT.format(rank)}` : ''}` },
+      sv('circle', { cx: x, cy: y, r: rr, fill: 'var(--paper)',
+                     stroke: isHub ? 'var(--ink)' : pen.col,
+                     'stroke-width': isHub ? 2.2 : pen.w, 'stroke-dasharray': isHub ? null : pen.dash }),
+      sv('text', { x, y: y + NET_CAP / 2, 'text-anchor': 'middle', class: 'gn', text: D.sym(g) }),
+      sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}`
+        + (isHub ? ' · the gene you opened'
+                 : (rank ? ` · with ${D.sym(d.hubs[0])}: overall rank ${INT.format(rank)}` : '')) }));
     if (!isHub) {
-      const open = () => showPair(d.hubs[0], g, d.hubRank.get(g) || undefined).catch(reportError);
+      const open = () => showPair(d.hubs[0], g, rank || undefined).catch(reportError);
       node.addEventListener('click', open);
       node.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
@@ -1192,30 +1417,13 @@ function networkSvg(d, W) {
     kids.push(node);
   }
 
-  return sv('svg', { class: 'net', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img',
-    'aria-label': `${d.hubs.concat(d.partners).length} genes and ${d.edges.length} lines` }, kids);
-}
-
-/**
- * Pull the area names back inside the box once they are measurable.  A name sits on its sector's
- * bearing, which for a sector pointing east or west puts a 23-character label half outside the
- * drawing, where the page clips it.  Text width is not knowable before layout, so this runs after
- * the SVG is in the document.
- */
-function fitAreaLabels(svg, W, H) {
-  for (const t of svg.querySelectorAll('text.ar')) {
-    let b = t.getBBox();
-    if (!b.width) continue;
-    if (b.x < 4) t.setAttribute('x', String(Number(t.getAttribute('x')) + (4 - b.x)));
-    else if (b.x + b.width > W - 4) {
-      t.setAttribute('x', String(Number(t.getAttribute('x')) - (b.x + b.width - (W - 4))));
-    }
-    b = t.getBBox();
-    if (b.y < 2) t.setAttribute('y', String(Number(t.getAttribute('y')) + (2 - b.y)));
-    else if (b.y + b.height > H - 2) {
-      t.setAttribute('y', String(Number(t.getAttribute('y')) - (b.y + b.height - (H - 2))));
-    }
-  }
+  // The drawing keeps its own scale: the circles are fitted to 9.5 px names and blowing a small
+  // network up to the full pane would blow the names up with it.  Only a drawing wider than the
+  // pane is scaled, and then only down.
+  const k = Math.min(1, W / bw);
+  return sv('svg', { class: 'net', viewBox: `${x0.toFixed(1)} ${y0.toFixed(1)} ${bw.toFixed(1)} ${bh.toFixed(1)}`,
+    width: Math.round(bw * k), height: Math.round(bh * k), role: 'img',
+    'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, kids);
 }
 
 async function loadNetwork(genes, n, gen) {
@@ -1229,17 +1437,17 @@ async function loadNetwork(genes, n, gen) {
   box.replaceChildren(
     el('div', { class: 't' }, 'Best-ranked partners'),
     el('div', { class: 'dim' },
-      `${partnersLead(genes)} · ${nodes} genes, each drawn once, grouped by what they are annotated `
-      + `to do · click a gene to open its pair`),
+      `${partnersLead(genes)} · ${nodes} genes, each drawn once, on the grey area of what they are `
+      + `annotated to do · click a gene to open its pair`),
     svg,
     el('div', { class: 'key' },
       `a line is a pair, not a known interaction: ${d.edges.length - recip} join a gene to one of its `
       + `${n} best-ranked partners, and ${recip} of ${INT.format(d.possible)} possible partner pairs are `
       + `drawn because each of the two is among the other's ${NET_PARTNER_K} best · `
-      + `circle size is rank, biggest first · purple and blue mark the pairs a screen of the dataset `
-      + `measured, SL and not SL, dashed when the label is lenient`),
+      + `a purple or blue line is a pair a screen of the dataset measured, SL or not SL; a gene's `
+      + `outline is the strongest of its own lines · grey is a pair no screen measured · `
+      + `hover a gene or a line for its rank`),
     partnerSwitch(genes, n, gen, 'network'));
-  fitAreaLabels(svg, W, Math.round(W * 0.9));
 }
 
 async function showGene(g) {

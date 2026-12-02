@@ -3,6 +3,7 @@
  * One typeface, black ink, one text size, hairline rules instead of boxes, and a fixed palette:
  *   INK #000000   PURPLE #5b2a86 (SLeigh)   AMBER #eda100   BLUE #2a78d6
  *   CHANCE #d6d5d0 (light rules)            SHADE #f2eef5 (purple at 8% on white)
+ *   AREA #ececec (neutral grey, GO-category areas only)
  * Panels are separated by single rules, never by cards, shadows or rounded corners.
  */
 
@@ -14,6 +15,7 @@
   --blue: #2a78d6;
   --rule: #d6d5d0;
   --shade: #f2eef5;
+  --area: #ececec;   /* GO-category area in the network: neutral, so it never reads as a label */
   --hover: #faf8fb;
   --dim: #6b6b6b;
   --paper: #ffffff;
@@ -397,14 +399,21 @@ svg.gv .nd:focus-visible rect { stroke: var(--purple); stroke-width: 2; }
 #partners svg.bub .nd { cursor: pointer; }
 #partners svg.bub .nd:hover circle { stroke: var(--ink); stroke-width: 1.5; }
 #partners svg.bub .nd:focus-visible { outline: 1px solid var(--purple); outline-offset: 2px; }
-#partners svg.net { display: block; max-width: 100%; height: auto; margin: 4px auto 2px; overflow: visible; }
+/* The network is drawn as the paper draws one: a white circle per gene with its italic name
+   inside, the category's name in bold on top of its grey area.  No halo behind either -- the
+   category name sits on its own area, and a gene name sits on white, so neither needs one. */
+#partners svg.net { display: block; max-width: 100%; height: auto; margin: 6px auto 2px; overflow: visible; }
 #partners svg.net text.ar {
-  font-size: 10px; fill: var(--dim);
-  paint-order: stroke; stroke: var(--paper); stroke-width: 3px; stroke-linejoin: round;
+  font-size: 11px; font-weight: 700; fill: var(--ink);
+  paint-order: stroke; stroke: var(--area); stroke-width: 3.5px; stroke-linejoin: round;
 }
+#partners svg.net text.gn { font-size: 9.5px; font-style: italic; fill: var(--ink); }
 #partners svg.net .nd { cursor: pointer; }
-#partners svg.net .nd:hover circle { stroke: var(--ink); stroke-width: 2; }
+#partners svg.net .nd text.gn { pointer-events: none; }
+#partners svg.net .nd:hover circle { stroke: var(--ink); }
+#partners svg.net .nd:hover text.gn { fill: var(--purple); }
 #partners svg.net .nd:focus-visible { outline: 1px solid var(--purple); outline-offset: 2px; }
+#partners svg.net .hub { cursor: default; }
 #partners .key { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
 #partners .key i {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;
