@@ -323,7 +323,7 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
 /* the head label has a short form for the narrow layout: the long one would take 6.8em of a
    347px row and leave the two gene columns 60px each, which clips ordinary symbols */
 .head .s .narrow { display: none; }
-.contrib .nm .sw {
+.contrib .nm .sw, .gpanel .gh .sw {
   display: inline-block; width: 7px; height: 7px; margin-right: 5px; vertical-align: middle;
 }
 .contrib .main .nm { font-weight: 700; }
@@ -341,10 +341,13 @@ input[type="range"]:focus-visible { outline: 1px solid var(--purple); outline-of
 .chip.nsl { border-color: var(--blue); color: var(--blue); }
 .chip.ce { border-color: var(--amber); color: var(--ink); }
 
-/* the shared-neighbour picture: two hubs, one row per common neighbour, one line per data type */
+/* the shared-neighbour picture: one panel per support graph, two hubs and a row per neighbour */
+.gpanel { margin: 7px 0 3px; }
+.gpanel .gh { font-size: 11.5px; line-height: 1.4; }
+.gpanel + .gpanel { border-top: 1px solid var(--rule); padding-top: 6px; }
 /* the 300-unit viewBox scales with its box, and the detail pane is full width once the page
    stacks, so cap it at the pane's own width or the labels balloon to 22 px */
-svg.gv { display: block; width: 100%; max-width: 352px; height: auto; margin: 4px 0 5px; overflow: visible; }
+svg.gv { display: block; width: 100%; max-width: 352px; height: auto; margin: 2px 0 1px; overflow: visible; }
 svg.gv text { font-family: var(--font); fill: var(--ink); }
 svg.gv text.hb { font-size: 10px; font-style: italic; font-weight: 700; }
 /* the halo lets the edges pass under a label without eating it */

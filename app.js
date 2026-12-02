@@ -378,6 +378,7 @@ function labelChip(rec) {
 }
 
 async function showPair(a, b, knownRank) {
+  if (a === b) return showGene(a);            // the last line of defence; see parseQuery
   if (a > b) { const t = a; a = b; b = t; }
   const gen = ++S.gen;
   S.sel = { a, b };
@@ -483,10 +484,6 @@ const TYPE_COLOUR = {
   'Functional annotation': '#CC6677',
   'Phylogenetic profile': '#AA4499',
 };
-// the figures' own order (palette.json type_order); the node of a neighbour shared in several
-// data types takes the first of them in this order, so the picture never depends on meta.json
-const TYPE_ORDER = ['Main SL graph', 'Co-essentiality', 'Expression', 'PPI & complexes',
-                    'Functional annotation', 'Phylogenetic profile'];
 const GRAPH_TYPE = {
   gosim_bp: 'Functional annotation', gosim_cc: 'Functional annotation',
   biogrid_ppi: 'PPI & complexes', cocomplex: 'PPI & complexes', ppi_string: 'PPI & complexes',
@@ -543,62 +540,55 @@ function sv(tag, attrs, ...kids) {
   return n;
 }
 
-const SHARED_DRAWN = 12;            // rows the picture holds before it stops being readable
+const PANEL_ROWS = 5;        // shared neighbours drawn per support graph
 
 /**
- * The two genes, the neighbours they have in common, and the two-hop paths through them.
+ * One small graph per support graph, not one picture with every data type in it.
  *
- * This costs no extra payload: counting shared neighbours already reads both genes' adjacency in
- * all eleven support graphs out of graphs.bin, so the picture is drawn from bytes the panel had
- * anyway.  What it cannot do is draw them all -- BRCA2 and PARP1 share 247 neighbours in STRING
- * alone -- so it draws the most supported ones and says how many it left out.
+ * Mixing them read as a single network when it is eleven different ones: an edge in STRING and an
+ * edge in co-expression are different claims about the pair, and stacking them hid which graph
+ * carried the shared neighbour.  Each panel is therefore one graph, in that graph's data-type
+ * colour: gene A left, gene B right, a row per neighbour the two share IN THAT GRAPH, and the
+ * direct A-B edge as an arc below when the graph has one.
  *
- * Layout is a double fan: gene A on the left, gene B on the right, one row per shared neighbour
- * down the middle, one line per supporting data type, coloured as in the paper's figures.  A line
- * per type rather than one line for the strongest keeps it honest: nothing is hidden behind a
- * "best" graph.  Labels carry a white halo (paint-order) so the lines may pass under them.
+ * This costs no extra payload.  Counting shared neighbours already reads both genes' adjacency in
+ * all eleven graphs out of graphs.bin, so the panels are drawn from bytes the pane had anyway.
  */
-function sharedSvg(a, b, items, drawn) {
-  const W = 300, ROW = 20, PAD_T = 15, PAD_B = 12;
-  const n = Math.max(1, drawn.length);
-  const H = PAD_T + n * ROW + PAD_B;
-  const xa = 20, xm = 150, xb = W - 20;
-  const ymid = PAD_T + (n * ROW) / 2;
+function graphPanel(a, b, p) {
+  // PAD_T leaves a line of its own for the two hub labels.  Beside the hubs they sat 8 units above
+  // the hub centre, which falls between rows: a 13-character gene B symbol (29 genes have one,
+  // longest LOC400927-CSNK1E) then printed on top of the second row's neighbour label.
+  const W = 300, ROW = 15, PAD_T = 20, PAD_B = 9, LABEL_Y = 10;
+  const colour = typeOf(p.k).colour;
+  const drawn = p.shared.slice(0, PANEL_ROWS);
+  const rows = Math.max(1, drawn.length);
+  const H = PAD_T + rows * ROW + PAD_B;
+  const xa = 18, xm = 150, xb = W - 18;
+  const ymid = PAD_T + (rows * ROW) / 2;
   const kids = [];
 
-  // direct A-B edges first, so they sit behind everything: an arc dipping below the last row
-  for (let j = 0; j < items.direct.length; j++) {
-    const { colour } = typeOf(items.direct[j]);
-    const apex = H - 5 - j * 3;
+  if (p.direct) {
+    const apex = H - 4;
     kids.push(sv('path', {
-      d: `M ${xa} ${ymid} Q ${xm} ${2 * apex - ymid} ${xb} ${ymid}`,
-      fill: 'none', stroke: colour, 'stroke-width': 1.4, opacity: 0.9,
-    }, sv('title', { text: `${D.sym(a)} and ${D.sym(b)} are joined directly in ${D.M.graphs[items.direct[j]]}` })));
+      d: drawn.length
+        ? `M ${xa} ${ymid} Q ${xm} ${2 * apex - ymid} ${xb} ${ymid}`
+        : `M ${xa} ${ymid} L ${xb} ${ymid}`,
+      fill: 'none', stroke: colour, 'stroke-width': 1.5, opacity: 0.9,
+    }, sv('title', { text: `${D.sym(a)} and ${D.sym(b)} are joined directly in ${D.M.graphs[p.k]}` })));
   }
 
-  drawn.forEach((e, i) => {
-    const y = PAD_T + i * ROW + ROW / 2;
-    const types = [...e.types.entries()];
-    types.forEach(([name, t], j) => {
-      const colour = TYPE_COLOUR[name] || 'var(--ink)';
-      const off = (j - (types.length - 1) / 2) * 2.4;      // fan the bundle at the two hubs
-      const tip = sv('title', { text: `${D.sym(a)} — ${D.sym(e.g)} — ${D.sym(b)} in ${name}` });
-      kids.push(sv('path', { d: `M ${xa} ${ymid + off} L ${xm - 4} ${y}`, fill: 'none',
-        stroke: colour, 'stroke-width': 1.1, opacity: 0.85 }, tip));
-      kids.push(sv('path', { d: `M ${xm + 4} ${y} L ${xb} ${ymid + off}`, fill: 'none',
-        stroke: colour, 'stroke-width': 1.1, opacity: 0.85 }));
-    });
-    const names = types.map((x) => x[0]);
-    const first = TYPE_ORDER.find((n) => names.includes(n)) || names[0];
-    const lead = TYPE_COLOUR[first] || 'var(--ink)';
+  drawn.forEach((e, idx) => {
+    const y = PAD_T + idx * ROW + ROW / 2;
+    const tip = sv('title', { text: `${D.sym(a)} — ${D.sym(e.g)} — ${D.sym(b)} in ${D.M.graphs[p.k]}` });
+    kids.push(sv('path', { d: `M ${xa} ${ymid} L ${xm - 4} ${y}`, fill: 'none',
+      stroke: colour, 'stroke-width': 1, opacity: 0.8 }, tip));
+    kids.push(sv('path', { d: `M ${xm + 4} ${y} L ${xb} ${ymid}`, fill: 'none',
+      stroke: colour, 'stroke-width': 1, opacity: 0.8 }));
     const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
       'aria-label': `open ${D.sym(e.g)}` },
-      // the lead type still colours the node; several supporting types show as an ink outline,
-      // so a multiply-supported neighbour never wears a colour no data type owns
-      sv('rect', { x: xm - 3.5, y: y - 3.5, width: 7, height: 7, fill: lead,
-        stroke: types.length > 1 ? 'var(--ink)' : null, 'stroke-width': types.length > 1 ? 1.2 : null }),
-      sv('text', { x: xm + 8, y: y + 3.4, class: 'lb', text: D.sym(e.g) }),
-      sv('title', { text: `${D.sym(e.g)} · shared in ${names.join(', ')}` }));
+      sv('rect', { x: xm - 3, y: y - 3, width: 6, height: 6, fill: colour }),
+      sv('text', { x: xm + 7, y: y + 3, class: 'lb', text: D.sym(e.g) }),
+      sv('title', { text: `${D.sym(e.g)} · shared by ${D.sym(a)} and ${D.sym(b)} in ${D.M.graphs[p.k]}` }));
     node.addEventListener('click', () => showGene(e.g).catch(reportError));
     node.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); showGene(e.g).catch(reportError); }
@@ -607,57 +597,68 @@ function sharedSvg(a, b, items, drawn) {
   });
 
   for (const [x, g, anchor] of [[xa, a, 'start'], [xb, b, 'end']]) {
-    kids.push(sv('circle', { cx: x, cy: ymid, r: 4.5, fill: 'var(--purple)' }));
-    kids.push(sv('text', { x, y: ymid - 9, 'text-anchor': anchor, class: 'hb', text: D.sym(g) }));
+    kids.push(sv('circle', { cx: x, cy: ymid, r: 4, fill: 'var(--purple)' }));
+    kids.push(sv('text', { x, y: LABEL_Y, 'text-anchor': anchor, class: 'hb', text: D.sym(g) }));
   }
   return sv('svg', { class: 'gv', viewBox: `0 0 ${W} ${H}`, role: 'img',
-    'aria-label': `${D.sym(a)} and ${D.sym(b)} with ${drawn.length} shared neighbours` }, kids);
+    'aria-label': `${D.M.graphs[p.k]}: ${D.sym(a)} and ${D.sym(b)} with `
+      + `${drawn.length} shared neighbour${drawn.length === 1 ? '' : 's'} drawn`
+      + (p.direct ? ', joined directly' : '') }, kids);
 }
 
 async function renderShared(box, a, b, gen) {
   box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
     el('span', { class: 'dim' }, 'reading graphs…'));
 
-  const shared = new Map();                 // neighbour -> { g, types: Map(type -> true), sum }
-  const direct = [];                        // support graphs in which A and B are joined directly
+  const panels = [];
   for (let k = 0; k < D.M.graphs.length; k++) {
     const [na, nb] = await Promise.all([D.graphNeighbors(k, a), D.graphNeighbors(k, b)]);
     if (gen !== S.gen) return;
     const wa = new Map();
     for (let i = 0; i < na.idx.length; i++) wa.set(na.idx[i], na.w[i]);
-    if (wa.has(b)) direct.push(k);
-    const name = typeOf(k).name;
+    const shared = [];
     for (let i = 0; i < nb.idx.length; i++) {
       const x = nb.idx[i];
       if (x === a || x === b || !wa.has(x)) continue;
-      let e = shared.get(x);
-      if (!e) { e = { g: x, types: new Map(), sum: 0 }; shared.set(x, e); }
-      e.types.set(name, true);
-      e.sum += Math.min(wa.get(x), nb.w[i]);   // the weaker of the two hops bounds the path
+      shared.push({ g: x, w: Math.min(wa.get(x), nb.w[i]) });   // the weaker hop bounds the path
+    }
+    const direct = wa.has(b);
+    if (shared.length || direct) {
+      shared.sort((u, v) => v.w - u.w || u.g - v.g);            // same pair, same picture
+      panels.push({ k, direct, shared });
     }
   }
-
-  // most data types first, then the strongest two-hop support.  Ties are broken by gene index so
-  // that the same pair always draws the same picture.
-  const all = [...shared.values()].sort((p, q) =>
-    q.types.size - p.types.size || q.sum - p.sum || p.g - q.g);
-  const drawn = all.slice(0, SHARED_DRAWN);
+  panels.sort((u, v) => v.shared.length - u.shared.length || u.k - v.k);
 
   const kids = [el('div', { class: 't' }, 'Shared neighbours')];
-  if (drawn.length) {
-    kids.push(sharedSvg(a, b, { direct }, drawn));
-    kids.push(el('div', { class: 'dim' },
-      all.length > drawn.length
-        ? `${INT.format(drawn.length)} of ${INT.format(all.length)} shared neighbours drawn, `
-          + 'the ones supported by the most data types · click one to open it'
-        : `${INT.format(all.length)} shared neighbour${all.length === 1 ? '' : 's'}`
-          + ' · click one to open it'));
-  } else {
-    kids.push(el('span', { class: 'dim' }, 'the two genes share no neighbour in any support graph'));
+  if (!panels.length) {
+    kids.push(el('span', { class: 'dim' },
+      'the two genes share no neighbour, and are joined in no support graph'));
+    box.replaceChildren(...kids);
+    return;
   }
-  if (direct.length) {
-    kids.push(el('div', { class: 'dim', style: 'margin-top:3px' },
-      `joined directly in ${direct.map((k) => D.M.graphs[k]).join(', ')}`));
+  // Panels are ordered by how many neighbours the pair shares, NOT by path strength: edge weights
+  // are not comparable across graphs (biogrid_ppi carries log counts up to ~4.3, the other ten are
+  // bounded at 1), so "strongest first" across panels would be meaningless and would put
+  // biogrid_ppi on top of almost every pair.  Strength orders the rows inside one panel, where the
+  // weights do come from the same graph.
+  kids.push(el('div', { class: 'dim', style: 'margin-bottom:2px' },
+    `${panels.length} of ${D.M.graphs.length} support graphs connect them`
+    + ' · most shared neighbours first, strongest paths first within a panel'
+    + ' · click a gene to open it'));
+  for (const p of panels) {
+    const n = p.shared.length;
+    const shown = Math.min(n, PANEL_ROWS);
+    const bits = [];
+    if (n) bits.push(shown < n ? `${INT.format(shown)} of ${INT.format(n)} shared`
+                               : `${INT.format(n)} shared`);
+    if (p.direct) bits.push('joined directly');
+    kids.push(el('div', { class: 'gpanel' },
+      el('div', { class: 'gh' },
+        el('i', { class: 'sw', style: `background:${typeOf(p.k).colour}` }),
+        D.M.graphs[p.k],
+        el('span', { class: 'dim', text: ` · ${bits.join(' · ')}` })),
+      graphPanel(a, b, p)));
   }
   box.replaceChildren(...kids);
 }
@@ -738,15 +739,19 @@ function parseQuery(s) {
   const parts = q.split(SPLIT).filter(Boolean);
   const ids = parts.map(id);
 
+  // Two names for one gene is not a pair.  tri(a, a) is triOff[a] - 1, a VALID triangle index
+  // belonging to somebody else -- "BRCA2 BRCA2" used to show PALM3-Q9BXE9's rank and score under
+  // a BRCA2 . BRCA2 heading, and every shared-neighbour panel listed the gene's own neighbours as
+  // shared with itself.  Send it to the gene page instead.
   if (parts.length >= 2 && ids[0] !== null && ids[1] !== null) {
-    return { kind: 'pair', a: ids[0], b: ids[1] };
+    return ids[0] === ids[1] ? { kind: 'gene', g: ids[0] } : { kind: 'pair', a: ids[0], b: ids[1] };
   }
   if (parts.length === 1) {
     if (ids[0] !== null) return { kind: 'gene', g: ids[0] };     // whole string wins
     const t = parts[0];
     for (let i = t.indexOf('-'); i > 0; i = t.indexOf('-', i + 1)) {
       const a = id(t.slice(0, i)), b = id(t.slice(i + 1));
-      if (a !== null && b !== null) return { kind: 'pair', a, b };
+      if (a !== null && b !== null) return a === b ? { kind: 'gene', g: a } : { kind: 'pair', a, b };
     }
   }
   return { kind: 'none', parts, ids };
@@ -849,6 +854,13 @@ function fromHash() {
     if (r.kind === 'pair') {
       $('q').value = `${D.sym(r.a)} ${D.sym(r.b)}`;
       showPair(r.a, r.b).catch(reportError);
+      return true;
+    }
+    // #pair=X,X is one gene twice; parseQuery turns it into a gene, and the link must still land
+    // somewhere rather than leaving the pane blank
+    if (r.kind === 'gene') {
+      $('q').value = D.sym(r.g);
+      showGene(r.g).catch(reportError);
       return true;
     }
   } else if ((m = /^#gene=(\S+)$/i.exec(h))) {
