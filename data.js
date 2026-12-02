@@ -59,21 +59,44 @@ async function rawFetch(name, headers) {
   return res;
 }
 
-/** Bytes [start, end) of `name`, as an ArrayBuffer. */
+/**
+ * Bytes [start, end) of `name`, as an ArrayBuffer.
+ *
+ * A 206 may come back SHORT: seen once on GitHub Pages seconds after a deploy, when the CDN was
+ * still filling the object ("asked for 3584 bytes at 3584, got 512").  It is legal for a server to
+ * return less of a range than was asked for, so the reader asks for the remainder instead of
+ * throwing -- it threw before, and the throw reached paint() and left the list blank.  A response
+ * that makes no progress ends the loop rather than spinning, and the attempt cap stops a server
+ * that truncates EVERY response from turning one 142 KB read into hundreds of requests: against
+ * such a server the page is unusable anyway, and failing loudly beats hammering it.
+ */
 export async function range(name, start, end) {
   if (end <= start) return new ArrayBuffer(0);
-  const res = await rawFetch(name, { Range: `bytes=${start}-${end - 1}` });
-  let buf = await res.arrayBuffer();
-  if (res.status !== 206) {
-    // Server ignored the Range header and sent the whole file.  Correct, but ruinous.
-    notes.rangeIgnored = true;
-    buf = buf.slice(start, end);
+  const want = end - start;
+  let parts = null, got = 0;
+  for (let attempt = 0; got < want && attempt < 32; attempt++) {
+    const from = start + got;
+    const res = await rawFetch(name, { Range: `bytes=${from}-${end - 1}` });
+    let buf = await res.arrayBuffer();
+    if (res.status !== 206) {
+      // Server ignored the Range header and sent the whole file.  Correct, but ruinous.
+      notes.rangeIgnored = true;
+      buf = buf.slice(from, end);
+    }
+    notes.requests++; notes.bytes += buf.byteLength;
+    if (buf.byteLength === 0) break;
+    if (got === 0 && buf.byteLength === want) return buf;      // the ordinary case, one request
+    notes.shortReads = (notes.shortReads || 0) + 1;
+    (parts || (parts = [])).push(new Uint8Array(buf));
+    got += buf.byteLength;
   }
-  notes.requests++; notes.bytes += buf.byteLength;
-  if (buf.byteLength !== end - start) {
-    throw new Error(`${name}: asked for ${end - start} bytes at ${start}, got ${buf.byteLength}`);
+  if (got !== want) {
+    throw new Error(`${name}: asked for ${want} bytes at ${start}, got ${got}`);
   }
-  return buf;
+  const out = new Uint8Array(want);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.byteLength; }
+  return out.buffer;
 }
 
 /** Whole file.  Used only for meta.json, genes.bin, logit_index.bin and decoder.bin. */
