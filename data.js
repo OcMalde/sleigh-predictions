@@ -120,9 +120,35 @@ export async function range(name, start, end) {
   return out.buffer;
 }
 
-/** Whole file.  Used only for meta.json, genes.bin, logit_index.bin and decoder.bin. */
-export async function whole(name) {
-  const res = await rawFetch(name);
+/**
+ * Whole file.  meta.json, meta_studies.json, genes.bin, logit_index.bin, pred_prefix.bin,
+ * head.bin, gocat.bin, decoder.bin.
+ *
+ * NO FILE MAY BE FETCHED BOTH WHOLE AND BY RANGE.  GitHub Pages serves two representations of
+ * one URL and lets a cache confuse them: an unranged GET of decoder.bin comes back
+ * `content-encoding: gzip` under the WEAK etag `W/"6b107416-240098"`, a ranged GET of the same
+ * URL comes back identity under the STRONG etag of the same base, and both carry the same
+ * `vary: accept-encoding`, so to a cache they are one variant.  Measured on ocmalde.github.io,
+ * both ways round: a stored 206 answering an unranged GET with 512 bytes (the error the pair
+ * panel showed), and a stored gzip entry answering `bytes=0-511` by slicing the COMPRESSED body
+ * and decoding it to 466 bytes of nonsense -- which no status code reports, so it is the worse
+ * of the two.  warmPairPath no longer ranges decoder.bin; what follows is the belt to that
+ * braces, and makes the mistake self-healing if it is ever made again.
+ */
+export async function whole(name, fresh) {
+  // this URL has been byte-ranged, so a cache may be holding a partial of it
+  if (!fresh && warmed.has(name)) fresh = true;
+  let res;
+  if (fresh) {
+    res = await fetch(base + name, { cache: 'reload' });
+    if (!res.ok) throw new Error(`${name}: HTTP ${res.status} ${res.statusText}`);
+  } else {
+    res = await rawFetch(name);
+    if (res.status === 206) {                  // a cached byte range, served as the whole file
+      notes.partialForWhole = (notes.partialForWhole || 0) + 1;
+      return whole(name, true);
+    }
+  }
   const buf = await res.arrayBuffer();
   notes.requests++; notes.bytes += buf.byteLength;
   return buf;
@@ -527,24 +553,42 @@ export async function geneEmb(g) {
   return e;
 }
 
+async function readDecoder(fresh) {
+  const buf = await whole('decoder.bin', fresh);
+  const dv = new DataView(buf);
+  const nMember = dv.getInt32(0, true), nGraph = dv.getInt32(4, true);
+  if (nMember !== 3 || nGraph !== 12) {
+    throw new Error(`decoder.bin says ${nMember} members x ${nGraph} graphs, expected 3 x 12`);
+  }
+  const scale = new Float32Array(buf.slice(8, 8 + nMember * nGraph * 4));
+  const wOff = 8 + nMember * nGraph * 4;
+  const need = wOff + nMember * nGraph * EMB_DIM * EMB_DIM * 4;
+  if (buf.byteLength !== need) {
+    throw new Error(`decoder.bin is ${buf.byteLength} bytes, expected ${need}`);
+  }
+  const W = new Float32Array(buf, wOff);
+  return { nMember, nGraph, scale, W };
+}
+
 let decoderP = null;
 export function decoder() {
-  if (!decoderP) decoderP = (async () => {
-    const buf = await whole('decoder.bin');
-    const dv = new DataView(buf);
-    const nMember = dv.getInt32(0, true), nGraph = dv.getInt32(4, true);
-    if (nMember !== 3 || nGraph !== 12) {
-      throw new Error(`decoder.bin says ${nMember} members x ${nGraph} graphs, expected 3 x 12`);
-    }
-    const scale = new Float32Array(buf.slice(8, 8 + nMember * nGraph * 4));
-    const wOff = 8 + nMember * nGraph * 4;
-    const need = wOff + nMember * nGraph * EMB_DIM * EMB_DIM * 4;
-    if (buf.byteLength !== need) {
-      throw new Error(`decoder.bin is ${buf.byteLength} bytes, expected ${need}`);
-    }
-    const W = new Float32Array(buf, wOff);
-    return { nMember, nGraph, scale, W };
-  })();
+  if (!decoderP) {
+    decoderP = (async () => {
+      try {
+        return await readDecoder(false);
+      } catch (e) {
+        // One retry past the HTTP cache.  A cache can hand an unranged GET a stored byte range of
+        // the same URL (see whole()), and the file then reads as 512 bytes; going round the cache
+        // is the whole repair.  If the second read fails too, the file really is wrong.
+        return await readDecoder(true);
+      }
+    })().catch((e) => {
+      // Never keep a rejected promise here: every later pair reused it, so one bad read made the
+      // contributions panel fail for the rest of the session -- only a hard reload cleared it.
+      decoderP = null;
+      throw e;
+    });
+  }
   return decoderP;
 }
 
@@ -855,7 +899,12 @@ export function warmScrollPath() {
 
 /** Everything a selected gene or pair reaches, warmed when the first one is opened. */
 export function warmPairPath() {
-  warm('top.bin'); warm('emb.bin'); warm('decoder.bin'); warm('graphs.bin'); warm('labels.bin');
+  warm('top.bin'); warm('emb.bin'); warm('graphs.bin'); warm('labels.bin');
+  // decoder.bin is NOT warmed with a byte range.  It is the one file read whole as well, and
+  // mixing the two on a single URL is exactly what broke the pair panel (see whole()).  Starting
+  // the real read IS the warm: 2.3 MB, one request, gzipped to 2.1 on the wire, and decoder()
+  // memoises it, so the panel that needs it a moment later awaits this same promise.
+  decoder().catch(() => {});
 }
 
 /**
