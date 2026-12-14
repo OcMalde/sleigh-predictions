@@ -58,22 +58,26 @@ const fmt = new Intl.NumberFormat('en-US');
 const height = 28;
 const ascending = key => ['raw','adjusted','name','frequency'].includes(key);
 
-export function createBrowser(root, el, openPair, back) {
+export function createBrowser(root, el, openPair, back, onTableChange) {
   let gene = null, version = 0, selected = null, redraw = () => {};
+  let settings = null;
   const active = () => gene !== null;
   function reset() {
     version++;
-    gene = selected = null;
+    gene = selected = settings = null;
     redraw = () => {};
+    onTableChange(null);
     root.replaceChildren();
     document.body.classList.remove('gene-mode');
     root.hidden = true;
   }
   async function show(g, mode) {
     const ticket = ++version;
+    if (gene !== g) settings = null;
     gene = g;
     selected = null;
     redraw = () => {};
+    onTableChange(null);
     document.body.classList.add('gene-mode');
     root.hidden = false;
     const button = (text, onclick, cls = 'link') => el('button', { type:'button', class:cls, onclick }, text);
@@ -95,6 +99,11 @@ export function createBrowser(root, el, openPair, back) {
     const score = input('partner-score','0',{ type:'number', step:'any', min:0, max:1 });
     const minZ = input('partner-z','Any',{ type:'number', step:'any' });
     const rise = input('partner-rise','',{type:'checkbox'});
+    if (settings) {
+      key = settings.key; asc = settings.asc;
+      text.value = settings.text; score.value = settings.score;
+      minZ.value = settings.minZ; rise.checked = settings.rise;
+    }
     const tools = el('div', {class:'partner-tools'}, text,
       el('label',null,'Score ≥ ',score),el('label',null,'Min Z > ',minZ),
       el('label',null,rise,' New to top 50'),
@@ -116,7 +125,7 @@ export function createBrowser(root, el, openPair, back) {
     }
     const body = el('div',{class:'partner-body',role:'rowgroup'});
     const scroll = el('div',{class:'partner-scroll',tabindex:0,role:'table',
-      'aria-label':sym(g)+' unmeasured partners'},head,body);
+      'aria-label':sym(g)+' partners'},head,body);
     const empty = el('p',{class:'dim'},'No matching partners. Try lower thresholds or reset the filters.');
     const hint = el('details',null,el('summary',null,'How to read these ranks'),
       el('p',null,'Each Z compares the score with one gene’s other eligible scores. Min Z takes the smaller value. ',
@@ -149,6 +158,7 @@ export function createBrowser(root, el, openPair, back) {
       body.replaceChildren(frag);
     };
     function update() {
+      settings = {key, asc, text:text.value, score:score.value, minZ:minZ.value, rise:rise.checked};
       const q = text.value.trim().toUpperCase();
       rows = all.filter(r => (!q || r.name.toUpperCase().includes(q))
         && (!score.value || r.score >= score.valueAsNumber)
@@ -164,6 +174,8 @@ export function createBrowser(root, el, openPair, back) {
       scroll.setAttribute('aria-rowcount',rows.length+1);
       body.style.height = rows.length*height+'px';
       scroll.scrollTop = 0;
+      const title = columns.find(([f]) => f === key)[1];
+      onTableChange({g, mode, rows:rows.slice(0,100), order:title + (asc ? ' ↑' : ' ↓')});
       redraw();
     }
     tools.addEventListener('input',update);

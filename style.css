@@ -562,3 +562,16 @@ button.link.back-partners { display:none; }
 .row .gene-link { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .row .mark { flex-shrink:0; }
 .gene-mode #filters label:has(input:disabled) {opacity:.55;}
+.partner-actions { display:flex; flex-wrap:wrap; gap:4px 14px; margin:4px 0 8px; }
+.partner-actions {align-items:center;}
+.network-limit, .net-zoom {display:flex; align-items:center; gap:9px; font-variant-numeric:tabular-nums;}
+.network-limit input[type=range] {width:clamp(115px,16vw,205px); margin:0;}
+.network-limit output {min-width:3ch; text-align:right; color:var(--purple); font-weight:bold;}
+.net-frame {background:white;}
+.net-zoom {justify-content:center; gap:16px; padding:4px 0;}
+.net-zoom button:first-child, .net-zoom button:nth-child(3) {font-size:18px; padding:0 6px;}
+.net-zoom button:disabled {color:var(--grey); cursor:default; text-decoration:none;}
+.net-view {overflow:auto; max-height:72vh; overscroll-behavior:contain; border-block:1px solid var(--rule);}
+#partners .net-view svg.net {max-width:none; margin:0 auto;}
+.net-frame:fullscreen .net-view {max-height:calc(100vh - 45px);}
+.net-frame:fullscreen {padding-inline:10px;}

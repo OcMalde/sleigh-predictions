@@ -464,3 +464,7 @@ To regenerate locally with NumPy, pandas and PyArrow, run both commands from the
 python build_partners.py --parts "$ENSEMBLE" --labels "$LABELS"
 python build_universe.py "$ENSEMBLE" "$LABELS"
 ```
+
+## Reciprocal links in the gene table network
+
+After both index builders, run `python build_reciprocal.py` from the repository root. This writes data/reciprocal0.bin through data/reciprocal3.bin. The mode uses bit 0 for CE exclusion and bit 1 for excluding labelled pairs. Each file stores 20,058 rows of ten little-endian uint16 partner IDs in descending score order, breaking ties by lower ID. The sentinel 65535 pads absent partners. Each file is fetched whole on first use and cached for that eligibility mode. The table's visible ordering determines which nodes to draw. Reciprocity determines only the extra edges.

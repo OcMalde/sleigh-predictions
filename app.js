@@ -59,7 +59,7 @@ function fScore(s) {
 }
 
 const partnerList = createBrowser($('gene-ranking'), el,
-  (a,b) => showPair(a,b).catch(reportError), closeDetail);
+  (a,b) => showPair(a,b).catch(reportError), closeDetail, tableChanged);
 
 function geneLink(g) {
   return el('button', {class:'gene-link', type:'button', title:'Browse partners of ' + D.sym(g),
@@ -589,6 +589,7 @@ async function showPair(a, b, knownRank) {
   renderShared(nbrBox, a, b, gen);
 
   // 5. each gene's best-ranked partners, under the list -- also offered, not read
+  if (partnerList.active()) return;
   if (ce) $('partners').hidden = true;
   else offerPartners([a, b], gen);
 }
@@ -883,8 +884,9 @@ function partnerStrip(g, rows) {
     const t = hi > lo ? (hi - us[i]) / (hi - lo) : 1;
     const rad = 8 + 13 * t;
     const f = partnerFill(r.cls);
+    const description = r.table ? tableDescription(r) : 'non-CE rank ' + INT.format(r.rank);
     const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
-      'aria-label': `open ${D.sym(g)} and ${D.sym(r.partner)}, rank ${INT.format(r.rank)}, ${f.what}` },
+      'aria-label': `open ${D.sym(g)} and ${D.sym(r.partner)}, ${description}, ${f.what}` },
       sv('circle', { cx, cy, r: rad, fill: f.col, stroke: f.col, 'stroke-width': 1.6 }),
       f.dbl ? sv('circle', { cx, cy, r: Math.max(2.5, rad - 2.8), fill: 'none',
                              stroke: 'var(--paper)', 'stroke-width': 1.1 }) : null,
@@ -892,8 +894,8 @@ function partnerStrip(g, rows) {
                    text: D.sym(r.partner) }),
       sv('text', { x: cx, y: cy + rad + 21, 'text-anchor': 'middle', class: 'br',
                    text: INT.format(r.rank) }),
-      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · non-CE rank ${INT.format(r.rank)} · ${f.what}` }));
-    const open = () => showPair(g, r.partner, r.rank).catch(reportError);
+      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · ${description} · ${f.what}` }));
+    const open = () => showPair(g, r.partner, r.table ? undefined : r.rank).catch(reportError);
     node.addEventListener('click', open);
     node.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
@@ -922,6 +924,167 @@ function partnersLead(genes) {
   return genes.length > 1
     ? `the pairs ${D.sym(genes[0])} and ${D.sym(genes[1])} rank highest in`
     : `the pairs ${D.sym(genes[0])} ranks highest in`;
+}
+
+// A gene view owns its drawing even while its pair inspector is open.
+// The table supplies the rows in display order. Scrolling never changes membership.
+let tableView = null, drawing = null, limit = 10, revision = 0, pendingDraw;
+const mutualIndex = new Map();
+
+function tableChanged(view) {
+  tableView = view;
+  clearTimeout(pendingDraw);
+  revision++;
+  const box = $('partners');
+  if (!view) {
+    box.replaceChildren();
+    box.hidden = true;
+    if (!partnerList.active()) { drawing = null; limit = 10; }
+    return;
+  }
+  box.hidden = false;
+  renderTablePartners();
+}
+
+function screenBits(label) {
+  // Bit 3 marks gene-label records, which don't encode training membership.
+  return label ? 8 | label.label | (label.weight === 100 ? 2 : 0) : null;
+}
+
+function tableDescription(r) {
+  return `row ${r.rank} · score ${fScore(r.score)} · raw rank ${INT.format(r.raw)} · Min Z ${r.minZ.toFixed(2)} · Z rank ${INT.format(r.adjusted)} · gain ${INT.format(r.gain)}`;
+}
+
+async function tableNetwork(g, rows, mode) {
+  if (!mutualIndex.has(mode)) {
+    mutualIndex.set(mode, D.whole('reciprocal' + mode + '.bin').then(buf => {
+      if (buf.byteLength !== D.M.nGenes * 20) throw new Error('Invalid reciprocal partner index');
+      return new Uint16Array(buf);
+    }).catch(err => { mutualIndex.delete(mode); throw err; }));
+  }
+  const [index] = await Promise.all([mutualIndex.get(mode), D.loadGoCat().catch(() => false)]);
+  const neighbors = id => index.subarray(id * 10, id * 10 + 10);
+  const edges = rows.map(r => ({ a:g, b:r.id, star:true, cls:r.cls, tip:tableDescription(r) }));
+  for (const r of rows) {
+    for (const s of rows) {
+      if (s.id <= r.id || !neighbors(r.id).includes(s.id) || !neighbors(s.id).includes(r.id)) continue;
+      edges.push({a:r.id, b:s.id, star:false, cls:null, tip:'reciprocal top 10 by score'});
+    }
+  }
+  if (!(mode & 2)) {
+    await Promise.all(edges.filter(e => !e.star).map(async e => {
+      e.cls = screenBits(await D.pairLabel(e.a,e.b));
+    }));
+  }
+  return { hubs:[g], partners:rows.map(r => r.id), edges,
+    table:new Map(rows.map(r => [r.id,r])), hubRank:new Map(rows.map(r => [r.id,r.rank])) };
+}
+
+function networkViewport(svg) {
+  const view = el('div', {class:'net-view', tabindex:0, 'aria-label':'Scrollable gene network'}, svg);
+  const label = el('output', {'aria-live':'polite'});
+  const controls = el('div', {class:'net-zoom'});
+  const frame = el('div', {class:'net-frame'},controls,view);
+  let zoom = 1;
+  const {width, height} = svg.viewBox.baseVal;
+  function fitWidth() {
+    // At 100% fit both dimensions. Zoom may exceed the viewport in either direction.
+    const vh = document.fullscreenElement === frame ? 89 : 68;
+    svg.style.width = `min(${100*zoom}%, ${vh*zoom*width/height}vh, ${width*1.35*zoom}px)`;
+  }
+  function scale(next) {
+    const ratio = next / zoom;
+    zoom = next;
+    const x = view.scrollLeft + view.clientWidth/2, y = view.scrollTop + view.clientHeight/2;
+    fitWidth();
+    label.textContent = Math.round(100*zoom) + '%';
+    view.scrollLeft = ratio*x - view.clientWidth/2;
+    view.scrollTop = ratio*y - view.clientHeight/2;
+    minus.disabled = zoom <= 1;
+    plus.disabled = zoom >= 5;
+  }
+  const button = (text, title, onclick) => el('button', {class:'link',type:'button',
+    title, 'aria-label':title, onclick}, text);
+  const minus = button('−','Zoom out', () => scale(Math.max(1,zoom/1.5)));
+  const plus = button('+','Zoom in', () => scale(Math.min(5,zoom*1.5)));
+  controls.append(minus,label,plus,button('Fit','Fit network', () => scale(1)));
+  if (frame.requestFullscreen && document.fullscreenEnabled) {
+    const expand = button('Expand','Toggle full screen', () => {
+      if (document.fullscreenElement === frame) document.exitFullscreen().catch(reportError);
+      else frame.requestFullscreen().catch(reportError);
+    });
+    frame.addEventListener('fullscreenchange', () => {
+      expand.textContent = document.fullscreenElement === frame ? 'Exit full screen' : 'Expand';
+      scale(1);
+    });
+    controls.append(expand);
+  }
+  minus.disabled = true;
+  label.textContent = '100%';
+  fitWidth();
+  return frame;
+}
+
+function renderTablePartners() {
+  const box = $('partners'), ticket = ++revision;
+  clearTimeout(pendingDraw);
+  const {g, rows: source, order, mode} = tableView;
+  const rows = source.slice(0,limit).map((r,i) => ({
+    ...r, partner:r.id, rank:i+1, cls:screenBits(r.label), table:true,
+  }));
+  const controls = el('div', {class:'partner-actions'});
+  function action(label, fn) {
+    controls.append(el('button', {class:'link', type:'button', onclick:() => {
+      fn(); renderTablePartners();
+    }},label));
+  }
+  if (drawing !== 'network') action('Draw as a network', () => { drawing = 'network'; });
+  if (drawing !== 'strip') action('Show as a strip', () => { drawing = 'strip'; });
+  if (drawing) {
+    const value = el('output', {for:'network-limit'}, String(rows.length));
+    const slider = el('input', {id:'network-limit',type:'range',min:1,max:Math.max(1,source.length),
+      value:Math.max(1,rows.length),step:1,disabled:source.length<2,'aria-label':'Partners to draw'});
+    slider.addEventListener('input', () => { value.textContent = slider.value; });
+    // Commit on release so dragging doesn't repeatedly solve a force layout.
+    slider.addEventListener('change', () => {
+      limit = slider.valueAsNumber;
+      const focus = document.activeElement === slider;
+      renderTablePartners();
+      if (focus) $('network-limit').focus({preventScroll:true});
+    });
+    controls.append(el('label',{class:'network-limit'},'Partners',slider,value));
+    for (const n of [10,30,100]) {
+      if (n <= source.length) action('Show ' + n, () => { limit = n; });
+    }
+    action('Hide drawing', () => { drawing = null; });
+  }
+  box.replaceChildren(el('div', {class:'t'}, D.sym(g) + ' · table partners'),
+    el('div', {class:'dim'}, rows.length
+      ? `First ${rows.length} matching partners · ${order} · follows table sorting and filters`
+      : 'No matching partners. Change the filters to see the drawing.'), controls);
+  if (!rows.length || !drawing) return;
+  if (drawing === 'strip') {
+    box.append(partnerStrip(g,rows), el('div',{class:'key'},'Numbers and sizes follow table position.'),partnerKey());
+    return;
+  }
+  const status = el('div', {class:'dim',role:'status'}, 'Drawing network…');
+  box.append(status);
+  pendingDraw = setTimeout(async () => {
+    try {
+      const d = await tableNetwork(g,rows,mode);
+      if (revision !== ticket) return;
+      const svg = networkSvg(d, Math.max(320,Math.min(760,box.clientWidth)));
+      status.replaceWith(networkViewport(svg), el('div', {class:'key'},
+        'Each partner connects to the query. Extra links join mutual top-10 partners by raw score under the same CE and label settings. Hover for ranks or select a partner to inspect the pair.'),
+        networkKey(d));
+    } catch (e) {
+      if (revision !== ticket) return;
+      status.replaceChildren('Could not draw the network. ', el('button', {
+        class:'link', type:'button', onclick:renderTablePartners,
+      },'Retry'));
+      console.warn(e);
+    }
+  }, 100);
 }
 
 function offerPartners(genes, gen) {
@@ -1186,7 +1349,7 @@ function lineSays(cls) {
                               : 'this copy of the data does not say whether a screen tested it';
   }
   return `a screen reported ${c.sl ? 'SL' : 'not SL'} (${c.robust ? 'robust' : 'lenient'} label)`
-    + (c.trained ? '' : ', not used in training');
+    + (c.trained || (cls & 8) ? '' : ', not used in training');
 }
 
 /**
@@ -1463,7 +1626,7 @@ function networkSvg(d, W) {
       penStroke(pen, p1[0] + ux * r1, p1[1] + uy * r1, p2[0] - ux * r2, p2[1] - uy * r2, ux, uy),
       sv('title', {
         text: `${D.sym(e.a)} — ${D.sym(e.b)}`
-          + (e.rank ? ` · overall rank ${INT.format(e.rank)}` : '') + ' · ' + lineSays(e.cls),
+          + (e.tip ? ' · ' + e.tip : e.rank ? ` · non-CE rank ${INT.format(e.rank)}` : '') + ' · ' + lineSays(e.cls),
       })));
   }
 
@@ -1482,19 +1645,24 @@ function networkSvg(d, W) {
     const rr = rad.get(g);
     const cat = D.goCat(g);
     const rank = d.hubRank.get(g);
+    const description = isHub ? '' : d.table ? tableDescription(d.table.get(g))
+      : rank ? 'non-CE rank ' + INT.format(rank) : '';
     const node = sv('g', { class: 'nd' + (isHub ? ' hub' : ''), tabindex: isHub ? null : '0',
       role: isHub ? null : 'button',
       'aria-label': isHub ? null
-        : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}${rank ? `, rank ${INT.format(rank)}` : ''}` },
+        : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}${description ? ', ' + description : ''}` },
       sv('circle', { cx: x, cy: y, r: rr, fill: 'var(--paper)',
                      stroke: isHub ? 'var(--ink)' : pen.col,
                      'stroke-width': isHub ? 2.2 : pen.cw }),
       sv('text', { x, y: y + NET_CAP / 2, 'text-anchor': 'middle', class: 'gn', text: D.sym(g) }),
       sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}`
         + (isHub ? ' · the gene you opened'
-                 : (rank ? ` · with ${D.sym(d.hubs[0])}: overall rank ${INT.format(rank)}` : '')) }));
+                 : (description ? ' · ' + description : '')) }));
     if (!isHub) {
-      const open = () => showPair(d.hubs[0], g, rank || undefined).catch(reportError);
+      const open = () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(reportError);
+        showPair(d.hubs[0], g, d.table ? undefined : rank || undefined).catch(reportError);
+      };
       node.addEventListener('click', open);
       node.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
@@ -1578,8 +1746,7 @@ async function showGene(g, restore = false) {
   if (matchMedia('(max-width: 1040px)').matches) {
     $('gene-ranking').scrollIntoView({block:'start'});
   }
-  if (D.isCE(g)) $('partners').hidden = true;
-  else offerPartners([g], gen);
+
   repaint();
 
   topBox.replaceChildren(el('div', { class: 't' }, 'Non-CE ranks · including measured pairs'),
