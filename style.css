@@ -500,3 +500,65 @@ footer p { margin: 0 0 2px; max-width: 82ch; }
   .head .s .narrow { display: inline; }
   #scroller { height: calc(100vh - 300px); min-height: 260px; }
 }
+
+/* Per-gene ranking. The global list stays mounted at its previous position. */
+.gene-mode #head, .gene-mode #scroller, .gene-mode .pos,
+.gene-mode .jump { display: none; }
+.gene-link { font: inherit; font-style: italic; border: 0; padding: 0; color: inherit;
+  background: none; cursor: pointer; text-align: left; }
+.gene-link:hover, .gene-link:focus-visible { color: var(--purple); text-decoration: underline; }
+#list { min-width: 0; }
+.partner-title, .partner-tools { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 14px; }
+.partner-title { border-bottom: 1px solid var(--ink); padding-bottom: 3px; }
+.partner-title > button { margin-left: auto; }
+.partner-tools { padding: 10px 0; gap: 7px 12px; }
+.partner-tools input[type=search] { flex: 1 1 105px; width: 110px; min-width: 100px; }
+.partner-tools input[type=number] { width: 54px; font: inherit; border: none; border-bottom: 1px solid var(--rule); padding: 3px 1px; }
+.partner-tools label { white-space: nowrap; }
+.partner-tools input[type=checkbox] { margin: 0; vertical-align: middle; accent-color: var(--purple); }
+.partner-scroll { height: clamp(310px, 55vh, 720px); overflow: auto; overscroll-behavior: contain;
+  border-bottom: 1px solid var(--rule); position: relative; font-variant-numeric: tabular-nums; }
+.partner-scroll:focus-visible { outline: 1px solid var(--purple); }
+.partner-body, .partner-grid { min-width: 732px; width: 100%; }
+.partner-body { position: relative; }
+.partner-grid { display: grid; grid-template-columns: minmax(110px,1fr) 68px 79px 66px 73px 70px 80px 84px 79px;
+  text-align: right; height: 28px; align-items: center; }
+.partner-grid > div { padding: 0 4px; white-space: nowrap; }
+.partner-grid > div:first-child { text-align: left; position: sticky; left: 0; background: inherit; overflow: hidden; }
+.partner-head { position: sticky; top: 0; z-index: 2; background: white; border-bottom: 1px solid var(--rule); }
+.partner-sort { background:none; border:none; font:inherit; font-size:12px; padding: 0; cursor:pointer; color:var(--dim); }
+.partner-sort:hover, .partner-head [aria-sort]:not([aria-sort=none]) button { color:var(--purple); }
+[aria-sort=ascending] .partner-sort::after { content:' ↑'; }
+[aria-sort=descending] .partner-sort::after { content:' ↓'; }
+.partner-line { position:absolute; cursor:pointer; background:white; }
+.partner-line:hover { background:var(--hover); }
+.partner-line.chosen { background:var(--shade); }
+.partner-line .link { font-style: italic; overflow:hidden; text-overflow:ellipsis; max-width:100%; vertical-align: middle; }
+.partner-line .up { color:var(--purple); font-weight:600; }
+.partner-note { color: var(--dim); margin-top: 6px; font-size:12px; }
+.partner-note summary { color: var(--purple); cursor:pointer; }
+.partner-note p { margin: 4px 0; max-width: 72ch; }
+
+@media (max-width:1040px) {
+  .gene-mode #detail:has(.back-partners) { order:-1; }
+  .gene-mode #detail:not(:has(.back-partners)) { order:1; margin-top:22px; }
+
+  .partner-tools input { font-size:16px; }
+}
+.partner-scroll.no-results { height: 45px; }
+.partner-line button.link { font-style: italic; }
+button.link.back-partners { display:none; }
+@media (max-width:1040px) {
+  button.link.back-partners { display:inline-block; margin-bottom:10px; }
+  .partner-tools input[type=number] { font-size:16px; }
+}
+
+.partner-symbol {display:flex; align-items:center; gap:4px;}
+.partner-symbol small {font-size:10px; color:var(--dim);}
+.partner-symbol .essential {color:#915c00;}
+.partner-symbol .positive {color:var(--green);}
+.row .mark { color:#915c00; }
+.row .g { display:flex; align-items:baseline; }
+.row .gene-link { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row .mark { flex-shrink:0; }
+.gene-mode #filters label:has(input:disabled) {opacity:.55;}

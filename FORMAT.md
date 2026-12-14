@@ -1,4 +1,4 @@
-# Dashboard data format v2
+# Dashboard data format v3
 
 The prediction payload behind the **SLeigh** dashboard. Static files served by GitHub Pages and read
 with HTTP range requests. Pages answers `206` with `accept-ranges: bytes` and
@@ -15,9 +15,8 @@ tri(A, B) = A*(2N - A - 1)/2 + (B - A - 1)        N = 20058,  tri in [0, 2011516
 which fits in 28 bits. `tri_off[A] = A*(2N-A-1)/2` is shipped in `genes.bin` so the browser inverts
 `tri` with one binary search.
 
-Universe: **171,763,845** pairs with no common-essential gene (the deposit's `rank_nonCE`, 1-based
-and dense). The 29,387,808 pairs touching a common-essential gene are searchable and scorable but
-are not in the ranking backbone: **82.4%** of the global top-1M of `rank_all` is common-essential and
+Original non-CE backbone: **171,763,845** pairs with no common-essential gene (the deposit's `rank_nonCE`, 1-based
+and dense). The 29,387,808 pairs touching a common-essential gene are merged by the full-rank overlay below. In the source ranking, **82.4%** of the global top-1M of `rank_all` is common-essential and
 buries everything else (measured over the whole deposit: 81.600% of the top 1e3, 58.710% of 1e4,
 66.475% of 1e5, 82.438% of 1e6, 70.069% of 1e7). Source deposit:
 `outputs/predictions/slugmae14gmdronmic4s566ep250nbv2e123/deposit` (3-seed mean-logit ensemble; see
@@ -447,3 +446,21 @@ The only machine-readable source for the 7 study names behind `labels.bin`'s `st
 11 graph names (also in `meta.json.graphs`), the unit of `labels_index.bin` (byte offsets), the
 record ordering inside a gene block, the pair and record counts (4,266,348 and 8,532,696) and the
 UniProt symbol fallback. Without it the bitmask cannot be read.
+
+
+## Partner data and the all-pairs overlay
+
+The second branch contains one directory named by the model tag in data/meta.json. Keep it outside the Pages tree. File paths below are relative to that directory. Integers and floats use little-endian encoding.
+
+- prefix.bin has a pair of uint32 cumulative counts at each 16,384-rank boundary plus a final sentinel. The counts are non-CE and label-free pairs, respectively.
+- blocks/{block // 100}/{block}.bin starts with two bitmaps in the same order. Each uses ceil(actual rows / 8) bytes, low bit first. For every zero in the non-CE bitmap, in order, read a uint32 triangle ID and float32 logit. Set bits address the original non-CE backbone by cumulative rank. Block numbers start at zero.
+- inverse/{id // 100}/{id}.bin holds one uint32 rank_all per possible partner of a CE gene. The self slot is zero.
+- {id // 100}/{id}.gz holds one gzip member containing 20,058 float32 scores for a non-CE query. NaN marks excluded positions. extra/{id // 100}/{id}.gz supplies scores for the union of measured and CE positions in ascending partner ID order. A CE query uses only the extra row, including its NaN self slot. Serve these gzip members as binary files without HTTP Content-Encoding.
+- stats0.bin, stats1.bin, stats2.bin and stats.bin cover all, non-CE, label-free, and non-CE label-free respectively. Each holds four float64 values per gene, in order of ID. Fields are count, mean, population SD and raw top-50 appearance count. Equal scores share a rank. The recurrence statistic selects exactly 50 partners per eligible query, so boundary ties can have different membership under different selection algorithms.
+
+To regenerate locally with NumPy, pandas and PyArrow, run both commands from the site root with the ensemble Parquet directory and the complete 20k study table. Both builders write under partner-data. The first builds the default gene rows. The second verifies that deleting all CE rows from rank_all yields the original rank_nonCE for every non-CE pair.
+
+```sh
+python build_partners.py --parts "$ENSEMBLE" --labels "$LABELS"
+python build_universe.py "$ENSEMBLE" "$LABELS"
+```

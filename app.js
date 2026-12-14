@@ -8,6 +8,8 @@
 'use strict';
 
 import * as D from './data.js';
+import * as U from './universe.js';
+import { createBrowser } from './partners.js';
 
 /* ------------------------------------------------------------------------------ DOM helpers */
 
@@ -56,9 +58,17 @@ function fScore(s) {
   return s.toFixed(s < 0.1 ? 5 : 4);
 }
 
+const partnerList = createBrowser($('gene-ranking'), el,
+  (a,b) => showPair(a,b).catch(reportError), closeDetail);
+
+function geneLink(g) {
+  return el('button', {class:'gene-link', type:'button', title:'Browse partners of ' + D.sym(g),
+    onclick:e => { e.stopPropagation(); showGene(g).catch(reportError); }}, D.sym(g));
+}
+
 function geneSpan(g) {
   const s = el('span', { class: 'g' });
-  s.appendChild(el('i', { class: 'gene', text: D.sym(g) }));
+  s.appendChild(geneLink(g));
   if (D.isCE(g)) s.appendChild(el('span', { class: 'mark', text: ' CE' }));
   return s;
 }
@@ -66,6 +76,7 @@ function geneSpan(g) {
 /* ------------------------------------------------------------------------------------- state */
 
 const S = {
+  noCE: true,
   pred: true,          // predictions only: hide every pair a screen measured
   top: 1,              // first VIEW rank on screen
   visible: 26,
@@ -80,7 +91,9 @@ const S = {
 };
 
 /** Number of rows in the view the checkboxes currently select. */
-function viewTotal() { return (S.pred && S.hasPred) ? D.nPred() : D.M.nNonCE; }
+function viewTotal() {
+  if (!S.noCE) return S.pred ? U.FREE : D.M.nAll;
+  return (S.pred && S.hasPred) ? D.nPred() : D.M.nNonCE; }
 
 function viewName() { return (S.pred && S.hasPred) ? 'predictions' : 'pairs'; }
 
@@ -125,18 +138,19 @@ function measureRows() {
 }
 
 async function paint() {
+  if (partnerList.active()) return;
   const gen = ++S.pgen;
   const total = viewTotal();
   S.top = clamp(S.top, 1, Math.max(1, total - S.visible + 1));
 
   const filtered = S.pred && S.hasPred;
-  const r0 = filtered ? await D.rankOfPredRank(S.top) : S.top;
+  const r0 = filtered && S.noCE ? await D.rankOfPredRank(S.top) : S.top;
   if (gen !== S.pgen || r0 === null) return;
 
-  const win = await D.viewWindow(r0, S.visible, filtered);
+  const win = S.noCE ? await D.viewWindow(r0, S.visible, filtered) : await U.windowAt(r0,S.visible,filtered);
   if (gen !== S.pgen) return;
 
-  if (win.length) {
+  if (win.length && S.noCE) {
     const span = win[win.length - 1].rank - win[0].rank + 1;
     if (span <= 1 << 20) { await D.warmLogit(win[0].rank, span); if (gen !== S.pgen) return; }
     await D.warmOrder(win[0].rank, span <= 1 << 16 ? span : S.visible);
@@ -148,10 +162,8 @@ async function paint() {
   const showScreened = S.hasPred && !S.pred;
   $('list').classList.toggle('haspred', S.hasPred);
   $('list').classList.toggle('hasscreen', showScreened);
-  // Both rank columns are always drawn (the narrow layout keeps one).  The jump box names the one
-  // the current view is ordered by: with the filter on that is the prediction rank, so typing 1
-  // goes to prediction 1, which is overall rank 106.
-  $('jumplabel').textContent = filtered ? 'prediction' : 'overall';
+  // The jump box follows the selected ranking. Narrow layouts keep its column visible.
+  $('jumplabel').textContent = filtered ? 'label-free rank' : S.noCE ? 'non-CE rank' : 'all-pair rank';
   // the visible label is not the accessible name: without this the box stays "jump to a rank"
   // while its meaning flips between two numberings that both accept every value typed into it
   $('jump').setAttribute('aria-label',
@@ -161,9 +173,10 @@ async function paint() {
 
   const box = $('rows');
   const frag = document.createDocumentFragment();
-  for (const { rank, pred, screened, cls } of win) {
-    const t = D.triAtRankCached(rank);
-    const lg = D.logitAtRankCached(rank);
+  for (const record of win) {
+    const { rank, pred, screened, cls } = record;
+    const t = record.full ? record.tri : D.triAtRankCached(rank);
+    const lg = record.full ? record.logit : D.logitAtRankCached(rank);
     const pair = t === null ? null : D.pairOf(t);
     const a = pair ? pair[0] : null, b = pair ? pair[1] : null;
     const on = !!(pair && S.sel && S.sel.a === a && S.sel.b === b);
@@ -192,14 +205,14 @@ async function paint() {
       showScreened
         ? el('span', { class: 's' },
             screened
-              ? (trainChip(cls)
+              ? (record.full && !record.nonRank ? el('span', {class:'tchip out',title:'Measured, excluded from training due to common essentiality'},'not used') : trainChip(cls)
                  || el('span', { class: 'yes', title: 'a screen of the dataset measured this pair' }))
               : null)
         : null);
     if (pair) {
       row.addEventListener('click', () => {
         S.cursorRank = rank;
-        showPair(a, b, rank).catch(reportError);       // a throw here used to freeze the pane
+        showPair(a, b, record.full ? record : rank).catch(reportError);
       });
     }
     frag.appendChild(row);
@@ -219,7 +232,7 @@ async function paint() {
     }
   }
 
-  // the slider carries 171M positions over ~900 px, so it is a coarse seek; the rank box is exact
+  // the slider carries up to 201M positions over ~900 px, so it is a coarse seek; the rank box is exact
   const slider = $('pos');
   slider.max = String(Math.max(1, total - S.visible + 1));
   slider.value = String(S.top);
@@ -227,7 +240,7 @@ async function paint() {
     `${INT.format(S.top)}–${INT.format(Math.min(total, S.top + win.length - 1))} of ${INT.format(total)}`;
 
   // pairs that were still being fetched: redraw once the bytes land
-  if (win.some(({ rank }) => D.triAtRankCached(rank) === null)) {
+  if (S.noCE && win.some(({ rank }) => D.triAtRankCached(rank) === null)) {
     await D.triAtRank(win[0].rank);
     if (gen === S.pgen) paint();
   }
@@ -252,7 +265,8 @@ async function moveCursor(delta) {
     // since it was opened, so convert rather than remembering a view rank
     let cur = S.top;
     if (S.cursorRank !== null) {
-      const here = filtered ? await D.predRankOf(S.cursorRank) : S.cursorRank;
+      const here = !filtered ? S.cursorRank : S.noCE ? await D.predRankOf(S.cursorRank)
+        : (await U.fromAll(S.cursorRank)).pred;
       if (here !== null) cur = here;
     }
 
@@ -261,6 +275,14 @@ async function moveCursor(delta) {
     else if (v > S.top + S.visible - 1) S.top = v - S.visible + 1;
     S.top = clamp(S.top, 1, Math.max(1, total - S.visible + 1));
 
+    if (!S.noCE) {
+      const [row] = await U.windowAt(v,1,filtered);
+      if (S.noCE || partnerList.active()) return;
+      S.cursorRank = row.rank;
+      const [a,b] = D.pairOf(row.tri);
+      await showPair(a,b,row);
+      return;
+    }
     const raw = filtered ? await D.rankOfPredRank(v) : v;
     if (raw === null) return;
     S.cursorRank = raw;
@@ -283,7 +305,7 @@ function goView(v) { S.top = clamp(Math.round(v), 1, Math.max(1, viewTotal() - S
  * enough to pick the right file, and picking the wrong one costs one unused 512-byte request.
  */
 function warmViewRank(v) {
-  if (!v) return;
+  if (!v || !S.noCE) return;
   const r = (S.pred && S.hasPred)
     ? Math.min(D.M.nNonCE, Math.round(v * (D.M.nNonCE / Math.max(1, D.nPred()))))
     : v;
@@ -318,40 +340,46 @@ function buildFilters() {
       cb, el('span', { text: label }));
     return lab;
   };
-  // Only one filter is offered.  The ranking itself covers the non-common-essential pairs, so
-  // there is no common-essential toggle to give: a second ranking over all 201,151,653 pairs
-  // would cost ~120 MB of the Pages budget to show a list that is 59-82% common-essential.
   $('filters').replaceChildren(
-    mk('f-pred', 'predictions only', S.pred, !S.hasPred,
-      S.hasPred ? 'Hide every pair a screen of the dataset measured, as SL or as not-SL'
-                : 'This payload has no screen-label index'));
+    mk('f-ce','Exclude CE',S.noCE,false,'Exclude pairs containing a common-essential gene'),
+    mk('f-pred','Label-free only',S.pred,!S.hasPred,'Exclude pairs measured in the seven training screens'));
+  const change = () => {
+    S.pred = $('f-pred').checked;
+    S.noCE = $('f-ce').checked;
+    S.top = 1;
+    S.cursorRank = null;
+    S.pgen++;
+    updateCounts();
+    if (partnerList.active()) showGene(partnerList.current()).catch(reportError);
+    else {
+      if (S.sel) closeDetail();
+      repaint();
+    }
+  };
+  $('f-ce').addEventListener('change',change);
+  $('f-pred').addEventListener('change',change);
 
-  $('f-pred').addEventListener('change', (e) => {
-    const anchorRaw = S.pred && S.hasPred ? null : S.top;
-    S.pred = e.target.checked;
-    // keep the reader roughly where they were, in raw-rank terms
-    (async () => {
-      if (S.top === 1) { repaint(); }                   // at the top, stay at the top
-      else if (anchorRaw !== null) {
-        // turning the filter ON: land on the first label-free row at or after where we were.
-        // Never route this through goRaw(), which drops the filter again when the row it is
-        // given is a measured pair -- which, near the top of the ranking, it almost always is.
-        const w = await D.viewWindow(anchorRaw, 1, true);
-        S.top = w.length ? w[0].view : 1;
-        repaint();
-      } else { const r = await D.rankOfPredRank(S.top); S.top = r || 1; repaint(); }
-      updateCounts();
-    })().catch(reportError);
-  });
 }
 
 function updateCounts() {
-  $('universe').textContent = `${INT.format(viewTotal())} ${viewName()}`;
+  const scope = S.noCE ? 'excluding CE' : 'including CE';
+  $('universe').textContent = INT.format(viewTotal()) + ' ' + viewName() + ' · ' + scope;
+  $('head').querySelector('.r').textContent = S.noCE ? 'non-CE' : 'all pairs';
+  $('head').querySelector('.p').textContent = 'label-free';
+  $('head').querySelector('.r').title = 'Rank among pairs ' + scope + ', including measured pairs';
+  $('head').querySelector('.p').title = 'Rank among label-free pairs ' + scope;
+
 }
 
 /* ------------------------------------------------------------------------------- detail pane */
 
 function closeDetail() {
+  $('q').value = '';
+  if (partnerList.active()) {
+    partnerList.reset();
+    $('f-ce').disabled = false;
+    requestAnimationFrame(() => { measureRows(); repaint(); });
+  }
   S.sel = null;
   S.cursorRank = null;
   S.gen++;                                   // anything still loading for the old selection stops
@@ -363,14 +391,20 @@ function closeDetail() {
   repaint();
 }
 
+function dismissPanel() {
+  if (partnerList.active() && S.sel) {
+    showGene(partnerList.current(), true).catch(reportError);
+  } else closeDetail();
+}
+
 function panel(title, body) {
   const h = el('h2', null, title,
-    el('button', { class: 'x', type: 'button', title: 'close', onclick: closeDetail }, '×'));
+    el('button', { class: 'x', type: 'button', title: 'close', 'aria-label':'Close detail', onclick: dismissPanel }, '×'));
   $('detail').replaceChildren(h, ...body);
   document.querySelector('main').classList.remove('solo');
   // narrow layout puts the detail above the list, so a tap further down the list would otherwise
   // change something the reader cannot see
-  if (window.matchMedia('(max-width: 860px)').matches) {
+  if ((!partnerList.active() || S.sel) && window.matchMedia('(max-width: 1040px)').matches) {
     $('detail').scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 }
@@ -454,51 +488,76 @@ async function showPair(a, b, knownRank) {
   D.warmPairPath();
   const gen = ++S.gen;
   S.sel = { a, b };
+  if (partnerList.active()) {
+    if (partnerList.current() === a || partnerList.current() === b) partnerList.select(a,b);
+    else { partnerList.reset(); $('f-ce').disabled = false; measureRows(); }
+  }
   setHash(`#pair=${encodeURIComponent(D.sym(a))},${encodeURIComponent(D.sym(b))}`);
 
-  const head = el('span', null, el('i', { class: 'gene', text: D.sym(a) }), ' · ',
-    el('i', { class: 'gene', text: D.sym(b) }));
+  if (!partnerList.active()) $('q').value = D.sym(a) + ' ' + D.sym(b);
+  const head = el('span', null, geneLink(a), ' · ', geneLink(b));
   const facts = el('div', { class: 'block' });
   const contribBox = el('div', { class: 'block' });
   const labelBox = el('div', { class: 'block' });
   const nbrBox = el('div', { class: 'block' });
   panel(head, [facts, contribBox, labelBox, nbrBox]);
+  if (partnerList.active()) {
+    $('detail').prepend(el('button', {class:'link back-partners', type:'button',
+      onclick:() => $('gene-ranking').scrollIntoView({block:'start'})},
+      '← ' + D.sym(partnerList.current()) + ' partners'));
+  }
   repaint();
 
   facts.replaceChildren(el('span', { class: 'dim', text: 'locating…' }));
 
   // 1. the exact rank, from the ranking itself — never from the reconstruction
   let res;
-  if (knownRank) res = { kind: 'exact', rank: knownRank, via: 'list' };
+  const ce = D.isCE(a) || D.isCE(b);
+  let all = knownRank?.full ? knownRank : null;
+  if (ce) {
+    if (!all) all = await U.cePair(a,b);
+    res = {kind:'ce'};
+  } else if (knownRank) res = { kind: 'exact', rank: all ? all.nonRank : knownRank, via: 'list' };
   else res = await D.exactRank(a, b, D.CFG.rankScanDefault, null,
     (n) => { if (gen === S.gen) facts.replaceChildren(el('span', { class: 'dim', text: `scanning… ${INT.format(n)} ranks` })); });
   if (gen !== S.gen) return;
 
   const rows = [];
-  if (res.kind === 'exact') {
-    const lg = await D.logitAtRank(res.rank);
-    if (gen !== S.gen) return;
-    const pr = S.hasPred ? await D.predRankOf(res.rank) : null;
-    if (gen !== S.gen) return;
-    const pct = (res.rank / D.M.nNonCE) * 100;
-    rows.push(['rank', INT.format(res.rank)]);
-    rows.push(['of', INT.format(D.M.nNonCE) + ' pairs']);
-    rows.push(['top', (pct < 0.01 ? pct.toPrecision(2) : pct.toFixed(2)) + '%']);
-    if (S.hasPred) {
-      rows.push(['among predictions',
-        pr === null ? 'measured in a screen' : INT.format(pr) + ' of ' + INT.format(D.nPred())]);
+  if (res.kind === 'exact' || ce) {
+    const lg = ce ? all.logit : await D.logitAtRank(res.rank);
+    const pr = !ce && S.hasPred ? await D.predRankOf(res.rank) : null;
+    if (!all) {
+      try { all = await U.fromNonCE(res.rank); }
+      catch (err) { console.warn('All-pair ranking unavailable', err); }
     }
-    rows.push(['score', fScore(D.sigmoid(lg))]);
-    rows.push(['log-odds', fLogit(lg)]);
-    facts.replaceChildren(dl(rows), el('div', { class: 'dim', style: 'margin-top:4px' },
-      'read from the deposited predictions'));
-    // a pair reached by search is not on screen; bring the list to it (a click already is)
-    if (!knownRank) goRaw(res.rank).catch(reportError);
-  } else if (res.kind === 'ce') {
-    rows.push(['rank', 'not ranked']);
-    facts.replaceChildren(dl(rows), el('div', { class: 'dim', style: 'margin-top:4px' },
-      'One of these genes is common-essential, so the pair is outside the ranked universe. '
-      + 'Its score below is still the model’s.'));
+    if (gen !== S.gen) return;
+    const rank = v => v == null ? 'measured' : INT.format(v);
+    if (all) {
+      rows.push(['all-pair rank',rank(all.rank)],['label-free rank',rank(all.pred)]);
+      const pct = 100 * all.rank / D.M.nAll;
+      rows.push(['top, all pairs', (pct < 0.01 ? pct.toPrecision(2) : pct.toFixed(2)) + '%']);
+    }
+    if (!ce) {
+      rows.push(['excluding CE',rank(res.rank)]);
+      if (S.hasPred) rows.push(['label-free, excluding CE',rank(pr)]);
+    }
+    rows.push(['score',fScore(D.sigmoid(lg))],['log-odds',fLogit(lg)]);
+    facts.replaceChildren(dl(rows),el('div',{class:'dim'},ce
+      ? 'Contains a common-essential gene. Excluded from training.'
+      : 'Ranks and log-odds from the deposited predictions.'));
+    if (!knownRank && !partnerList.active()) {
+      if (ce && S.noCE) includeCE();
+      if (S.noCE) goRaw(res.rank).catch(reportError);
+      else if (all) {
+        if (S.pred && all.pred === null) {
+          S.pred = $('f-pred').checked = false;
+          note('Showing measured pairs to include this result.');
+          updateCounts();
+        }
+        S.cursorRank = all.rank;
+        goView((S.pred ? all.pred : all.rank)-Math.floor(S.visible/3));
+      }
+    }
   } else {
     facts.replaceChildren(dl([
       ['rank', 'not resolved'],
@@ -530,7 +589,8 @@ async function showPair(a, b, knownRank) {
   renderShared(nbrBox, a, b, gen);
 
   // 5. each gene's best-ranked partners, under the list -- also offered, not read
-  offerPartners([a, b], gen);
+  if (ce) $('partners').hidden = true;
+  else offerPartners([a, b], gen);
 }
 
 async function keepScanning(a, b, state, gen, facts) {
@@ -832,7 +892,7 @@ function partnerStrip(g, rows) {
                    text: D.sym(r.partner) }),
       sv('text', { x: cx, y: cy + rad + 21, 'text-anchor': 'middle', class: 'br',
                    text: INT.format(r.rank) }),
-      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · overall rank ${INT.format(r.rank)} · ${f.what}` }));
+      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · non-CE rank ${INT.format(r.rank)} · ${f.what}` }));
     const open = () => showPair(g, r.partner, r.rank).catch(reportError);
     node.addEventListener('click', open);
     node.addEventListener('keydown', (ev) => {
@@ -878,14 +938,14 @@ function offerPartners(genes, gen) {
     if (gen !== S.gen) return;
     loadPartners(genes, PARTNERS_N[0], gen, 'network').catch(reportError);
   });
-  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
+  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked non-CE partners'),
     el('div', { class: 'dim' }, partnersLead(genes)),
     strip, el('span', { class: 'dim' }, ' · '), net);
 }
 
 async function loadPartners(genes, n, gen, mode) {
   const box = $('partners');
-  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked partners'),
+  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked non-CE partners'),
     el('span', { class: 'dim' }, 'reading…'));
   if (mode === 'network') return loadNetwork(genes, n, gen);
   const strips = [];
@@ -897,12 +957,12 @@ async function loadPartners(genes, n, gen, mode) {
     strips.push({ g, rows: top.map((r, i) => ({ ...r, cls: cls[i] })) });
   }
 
-  const kids = [el('div', { class: 't' }, 'Best-ranked partners')];
+  const kids = [el('div', { class: 't' }, 'Best-ranked non-CE partners')];
   for (const st of strips) {
     if (!st.rows.length) {
       kids.push(el('div', { class: 'strip' }, el('div', { class: 'sh' },
         `${D.sym(st.g)} · ` + (D.isCE(st.g)
-          ? 'genes essential in most cell lines are not in the ranked universe'
+          ? 'the compact network covers non-CE pairs only'
           : 'no stored partners'))));
       continue;
     }
@@ -1477,7 +1537,7 @@ async function loadNetwork(genes, n, gen) {
   const nodes = d.hubs.length + d.partners.length;
   const svg = networkSvg(d, W);
   box.replaceChildren(
-    el('div', { class: 't' }, 'Best-ranked partners'),
+    el('div', { class: 't' }, 'Best-ranked non-CE partners'),
     el('div', { class: 'dim' },
       `${partnersLead(genes)} · ${nodes} genes, each drawn once, grouped by what they do · `
       + `click a gene to open its pair`),
@@ -1490,7 +1550,22 @@ async function loadNetwork(genes, n, gen) {
     partnerSwitch(genes, n, gen, 'network'));
 }
 
-async function showGene(g) {
+function includeCE() {
+  S.noCE = $('f-ce').checked = false;
+  S.top = 1;
+  S.cursorRank = null;
+  updateCounts();
+  note('Common-essential genes included to show this result.');
+}
+
+async function showGene(g, restore = false) {
+  $('q').value = D.sym(g);
+  S.cursorRank = null;
+  S.pgen++;
+  if (D.isCE(g) && S.noCE) includeCE();
+  $('f-ce').disabled = D.isCE(g);
+  if (restore) partnerList.select(null,null);
+  else partnerList.show(g, Number(S.noCE)+2*Number(S.pred)).catch(reportError);
   D.warmPairPath();
   const gen = ++S.gen;
   S.sel = null;
@@ -1500,17 +1575,21 @@ async function showGene(g) {
   const topBox = el('div', { class: 'block' });
   const labBox = el('div', { class: 'block' });
   panel(head, [topBox, labBox]);
-  offerPartners([g], gen);
+  if (matchMedia('(max-width: 1040px)').matches) {
+    $('gene-ranking').scrollIntoView({block:'start'});
+  }
+  if (D.isCE(g)) $('partners').hidden = true;
+  else offerPartners([g], gen);
   repaint();
 
-  topBox.replaceChildren(el('div', { class: 't' }, 'Best predicted partners'),
+  topBox.replaceChildren(el('div', { class: 't' }, 'Non-CE ranks · including measured pairs'),
     el('span', { class: 'dim' }, 'reading…'));
-  const top = await D.geneTop(g);
+  const top = D.isCE(g) ? [] : await D.geneTop(g);
   if (gen !== S.gen) return;
   if (!top.length) {
-    topBox.replaceChildren(el('div', { class: 't' }, 'Best predicted partners'),
+    topBox.replaceChildren(el('div', { class: 't' }, 'Partner ranking'),
       el('span', { class: 'dim' }, D.isCE(g)
-        ? 'common-essential genes are not in the ranked universe'
+        ? 'See the full partner list for this common-essential gene.'
         : 'none stored for this gene'));
   }
 
@@ -1538,7 +1617,7 @@ async function showGene(g) {
           : null),
       el('span', null, INT.format(rec.rank))));
     topBox.replaceChildren(
-      el('div', { class: 't' }, 'Best predicted partners'),
+      el('div', { class: 't' }, 'Non-CE ranks · including measured pairs'),
       el('div', { class: 'dim', style: 'margin-bottom:3px' },
         `top ${shown.length} of ${INT.format(top.length)} stored \u00b7 by rank`),
       el('ul', { class: 'nbr' }, rows));
@@ -1712,6 +1791,7 @@ function fromHash() {
 }
 
 function wire() {
+  window.addEventListener('resize', partnerList.refresh);
   const sc = $('scroller');
   sc.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -1755,7 +1835,13 @@ function wire() {
       if (e.key === 'Escape') t.blur();
       return;                                  // the search box owns its own arrows
     }
+    if (partnerList.active()) {
+      if (e.key === 'Escape') dismissPanel();
+      if (e.key === '/') { e.preventDefault(); $('q').focus(); $('q').select(); }
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (t && t.tagName === 'BUTTON' && e.key === ' ') return;
     const page = Math.max(1, S.visible - 1);
     switch (e.key) {
       case 'ArrowDown': case 'j': e.preventDefault(); step(1); return;
@@ -1805,7 +1891,7 @@ async function main() {
 
   $('prov').textContent =
     `${INT.format(D.M.nGenes)} genes · ${D.M.graphs.length} support graphs · an ensemble of `
-    + `3 models · genes essential in most cell lines are not ranked`;
+    + `3 models · CE marks genes essential in most cell lines`;
 
   if (!fromHash()) repaint();
 
