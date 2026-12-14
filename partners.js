@@ -1,3 +1,4 @@
+import {csv} from './ui.js';
 import { M, sym, isCE, geneLabels } from './data.js';
 import { asset } from './universe.js';
 
@@ -30,7 +31,9 @@ export async function partners(g, mode = 3) {
     if (!Number.isFinite(score)) continue;
     const queryZ = z(score, g), partnerZ = z(score, id);
     rows.push({ id, label, name: sym(id), score, queryZ, partnerZ,
-      minZ: Math.min(queryZ, partnerZ), frequency: meta[4*id+3] });
+      minZ: Math.min(queryZ, partnerZ),
+      harmonicZ: queryZ>0 && partnerZ>0 ? 2*queryZ*partnerZ/(queryZ+partnerZ) : Math.min(queryZ,partnerZ),
+      frequency: meta[4*id+3] });
   }
   if ((extra && cursor !== extra.length) || rows.length !== meta[4*g]) throw new Error('Partner count differs from the index');
   for (const [field, rank] of [['score','raw'], ['minZ','adjusted']]) {
@@ -40,29 +43,31 @@ export async function partners(g, mode = 3) {
     });
   }
   for (const r of rows) r.gain = r.raw - r.adjusted;
-  return rows;
+  return {rows,meta};
 }
 
 const columns = [
   ['name','Partner','Select a row to inspect the pair'],
   ['score','Score','Original SLeigh score'],
-  ['raw','Raw rank','Rank by score among all eligible partners'],
+  ['raw','Rank','Rank by score among all eligible partners'],
   ['minZ','Min Z','Smaller of the two gene-wise z-scores'],
   ['adjusted','Z rank','Rank by minimum z-score'],
-  ['gain','Gain','Raw rank minus Z rank. Positive means the partner moved up.'],
+  ['gain','Δ Rank','Raw rank minus Z rank. Positive means the partner moved up.'],
   ['queryZ','Query Z','How unusual the score is for the query gene'],
   ['partnerZ','Partner Z','How unusual the score is for the partner gene'],
-  ['frequency','Top 50s','Number of genes whose raw top 50 includes this partner'],
+  ['harmonicZ','Harmonic Z','Harmonic mean when both Z-scores are positive. Otherwise uses Min Z.'],
+  ['frequency','Hub frequency','Number of genes whose raw top 50 includes this partner'],
 ];
 const fmt = new Intl.NumberFormat('en-US');
-const height = 28;
+const height = 32;
 const ascending = key => ['raw','adjusted','name','frequency'].includes(key);
 
 export function createBrowser(root, el, openPair, back, onTableChange) {
   let gene = null, version = 0, selected = null, redraw = () => {};
-  let settings = null;
+  let settings = null, events=new AbortController();
   const active = () => gene !== null;
   function reset() {
+    events.abort();
     version++;
     gene = selected = settings = null;
     redraw = () => {};
@@ -71,9 +76,11 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
     document.body.classList.remove('gene-mode');
     root.hidden = true;
   }
-  async function show(g, mode) {
+  async function show(g, mode, initial) {
+    events.abort(); events=new AbortController();
     const ticket = ++version;
     if (gene !== g) settings = null;
+    if (initial) settings=initial;
     gene = g;
     selected = null;
     redraw = () => {};
@@ -84,8 +91,8 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
     const status = el('span', { class:'dim', role:'status' }, 'Loading partners…');
     root.replaceChildren(el('div', {class:'partner-title'},
       el('strong', null, el('i', null, sym(g)), ' partners'), status, button('← All pairs', back)));
-    let all;
-    try { all = await partners(g, mode); }
+    let all, meta;
+    try { ({rows:all,meta} = await partners(g, mode)); }
     catch (err) {
       if (ticket !== version) return;
       status.replaceChildren('Could not load this ranking. ', button('Retry', () => show(g, mode)));
@@ -104,37 +111,69 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
       text.value = settings.text; score.value = settings.score;
       minZ.value = settings.minZ; rise.checked = settings.rise;
     }
-    const tools = el('div', {class:'partner-tools'}, text,
+    const chosen = new Set(settings?.columns ?? columns.slice(0,6).map(c=>c[0]));
+    chosen.add(key);
+    const thresholds = el('div',{class:'thresholds',hidden:!(score.value||minZ.value||rise.checked)},
       el('label',null,'Score ≥ ',score),el('label',null,'Min Z > ',minZ),
-      el('label',null,rise,' New to top 50'),
-      button('Unexpected', () => {
+      el('label',null,rise,' New to top 50'));
+    const filters=button('Filters',()=>{
+      thresholds.hidden=!thresholds.hidden;
+      filters.setAttribute('aria-expanded',String(!thresholds.hidden));
+    },'action');
+    const tools = el('div', {class:'partner-tools'}, text,
+      button('Unexpected hits', () => {
         text.value = ''; score.value = '0.6'; minZ.value = '2'; rise.checked = true;
-        key = 'gain'; asc = false; update();
+        key = 'gain'; asc = false; thresholds.hidden=false; update();
       }),button('Reset', () => {
         text.value = score.value = minZ.value = ''; rise.checked = false;
-        key = 'raw'; asc = true; update();
+        key = 'raw'; asc = true; thresholds.hidden=true; update();
       }));
     const head = el('div',{class:'partner-grid partner-head',role:'row'});
-    for (const [field,label,title] of columns) {
-      const ctrl = button(label, () => {
-        asc = key === field ? !asc : ascending(field);
-        key = field; update();
-      }, 'partner-sort');
-      ctrl.title = title;
-      head.append(el('div',{role:'columnheader'},ctrl));
+    const menu=el('details',{class:'columns'},el('summary',null,'Columns'));
+    const options=el('div',{class:'options'});
+    menu.append(options);
+    const visible=()=>columns.filter(([field])=>chosen.has(field));
+    const colName=(k,label)=>k==='queryZ'?sym(g)+' Z':label;
+    function buildHead(){
+      const widths=visible().slice(1).map(([field])=>({frequency:112,harmonicZ:100,queryZ:108,partnerZ:90,gain:82}[field]||72));
+      root.style.setProperty('--tracks','minmax(144px,1fr) '+widths.map(v=>v+'px').join(' '));
+      root.style.setProperty('--table-width',(144+widths.reduce((x,y)=>x+y,0))+'px');
+      head.replaceChildren();
+      for (const [field,label,title] of visible()) {
+        const ctrl = button(colName(field,label), () => {
+          asc = key === field ? !asc : ascending(field);
+          key = field; update();
+        }, 'partner-sort');
+        ctrl.dataset.tip=title;
+        head.append(el('div',{role:'columnheader'},ctrl));
+      }
     }
+    for(const [field,label,title] of columns.slice(1)){
+      const cb=el('input',{type:'checkbox',checked:chosen.has(field),onchange:()=>{
+        if(cb.checked) chosen.add(field);
+        else chosen.delete(field);
+        if(!chosen.has(key)){ key='name'; asc=true; }
+        buildHead(); update();
+      }});
+      options.append(el('label',{'data-tip':title},cb,' '+colName(field,label)));
+    }
+    buildHead();
+    const preset=tools.querySelector('button');
+    preset.dataset.tip='Score ≥ 0.6 and Min Z > 2. Outside the score top 50 and inside the Min Z top 50.';
+    tools.insertBefore(filters,preset.nextSibling);
+    tools.append(menu,button('CSV',()=>csv(sym(g)+'-partners',[
+      ['query','include_ce','unlabelled_only','label','partner_ce',...columns.map(c=>c[0])],
+      ...rows.map(r=>[sym(g),!(mode&1),!!(mode&2),r.label?(r.label.label?'SL':'Non-SL'):'Unlabelled',isCE(r.id),...columns.map(([f])=>r[f])])
+    ])));
+    tools.append(thresholds);
+    document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.open=false;},{signal:events.signal});
     const body = el('div',{class:'partner-body',role:'rowgroup'});
     const scroll = el('div',{class:'partner-scroll',tabindex:0,role:'table',
       'aria-label':sym(g)+' partners'},head,body);
     const empty = el('p',{class:'dim'},'No matching partners. Try lower thresholds or reset the filters.');
-    const hint = el('details',null,el('summary',null,'How to read these ranks'),
-      el('p',null,'Each Z compares the score with one gene’s other eligible scores. Min Z takes the smaller value. ',
-        'Z rank orders partners by Min Z. Gain is raw rank minus Z rank. Top 50s counts how often a partner appears in other genes’ raw top 50.'),
-      el('p',null,'Unexpected selects score ≥ 0.6 and Min Z > 2, outside the raw top 50 but inside the Z top 50. ',
-        'These are exploratory cutoffs. Search and numeric filters preserve ranks. Changing CE or label eligibility recomputes them. Select any row to inspect that pair.'));
-    root.append(tools,scroll,empty,el('div',{class:'partner-note'},
-      (mode & 2 ? 'Label-free only' : 'Measured pairs marked SL or not SL') +
-        (mode & 1 ? ' · CE excluded' : ' · CE included') + ' · ranks and Z use this selection', hint));
+    root.append(tools,scroll,empty);
+    status.dataset.tip='Ranks and Z-scores use the selected CE and label filters. Searching and filtering this table keeps those ranks.';
+    status.tabIndex=0;
     redraw = () => {
       const start = Math.max(0, Math.floor(scroll.scrollTop / height) - 6);
       const end = Math.min(rows.length, start + Math.ceil(scroll.clientHeight / height) + 14);
@@ -144,13 +183,13 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
         const node = el('div',{role:'row','aria-rowindex':k+2,class:'partner-grid partner-line' +
           (selected === r.id ? ' chosen' : ''), style:'top:'+k*height+'px',
           onclick:() => openPair(g,r.id)});
-        for (const [f] of columns) {
+        for (const [f] of visible()) {
           const v = r[f];
           const value = f === 'name' ? el('span', {class:'partner-symbol'},
             button(v, null, 'link'),
             isCE(r.id) ? el('small',{class:'essential'},'CE') : null,
-            r.label ? el('small',{class:r.label.label ? 'positive' : 'negative'},r.label.label ? 'SL' : 'not SL') : null) : f === 'score' ? v.toFixed(4)
-            : f.endsWith('Z') ? v.toFixed(2) : (f === 'gain' && v > 0 ? '+' : '') + fmt.format(v);
+            r.label ? el('small',{class:r.label.label ? 'positive' : 'negative'},r.label.label ? 'SL' : 'Non-SL') : null) : f === 'score' ? v.toFixed(4)
+            : f.endsWith('Z') ? v.toFixed(2) : f==='gain' && v ? (v>0?'↑ ':'↓ ')+fmt.format(Math.abs(v)) : fmt.format(v);
           node.append(el('div',{role:'cell',class:f === 'gain' && v > 0 ? 'up' : '',title:f==='name'?v:null},value));
         }
         frag.append(node);
@@ -158,7 +197,12 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
       body.replaceChildren(frag);
     };
     function update() {
-      settings = {key, asc, text:text.value, score:score.value, minZ:minZ.value, rise:rise.checked};
+      const active=!!(score.value||minZ.value||rise.checked);
+      filters.textContent=active?'Filters •':'Filters';
+      filters.setAttribute('aria-expanded',String(!thresholds.hidden));
+      preset.setAttribute('aria-pressed',String(score.valueAsNumber===.6 && minZ.valueAsNumber===2 && rise.checked));
+      if(!chosen.has(key)){chosen.add(key); buildHead(); options.querySelectorAll('input')[columns.findIndex(c=>c[0]===key)-1].checked=true;}
+      settings = {key, asc, columns:[...chosen], text:text.value, score:score.value, minZ:minZ.value, rise:rise.checked};
       const q = text.value.trim().toUpperCase();
       rows = all.filter(r => (!q || r.name.toUpperCase().includes(q))
         && (!score.value || r.score >= score.valueAsNumber)
@@ -166,7 +210,7 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
         && (!rise.checked || (r.raw > 50 && r.adjusted <= 50)));
       rows.sort((a,b) => (asc ? 1 : -1) * (key === 'name'
         ? a.name.localeCompare(b.name) : a[key] - b[key]) || a.raw-b.raw || a.id-b.id);
-      columns.forEach(([f],i) => head.children[i].setAttribute('aria-sort',
+      visible().forEach(([f],i) => head.children[i].setAttribute('aria-sort',
         f !== key ? 'none' : asc ? 'ascending' : 'descending'));
       status.textContent = fmt.format(rows.length) + ' of ' + fmt.format(all.length);
       empty.hidden = !!rows.length;
@@ -175,7 +219,7 @@ export function createBrowser(root, el, openPair, back, onTableChange) {
       body.style.height = rows.length*height+'px';
       scroll.scrollTop = 0;
       const title = columns.find(([f]) => f === key)[1];
-      onTableChange({g, mode, rows:rows.slice(0,100), order:title + (asc ? ' ↑' : ' ↓')});
+      onTableChange({g, mode, all, meta, settings, rows:rows.slice(0,100), order:title + (asc ? ' ↑' : ' ↓')});
       redraw();
     }
     tools.addEventListener('input',update);

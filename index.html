@@ -34,14 +34,14 @@
 <div class="page">
 
   <header>
-    <h1>SLeigh</h1>
+    <nav id="nav"></nav><h1><a href="./">SLeigh</a></h1>
     <p class="sub">Genome-wide synthetic lethality predictions<span class="sep"></span><span id="universe">&nbsp;</span></p>
   </header>
 
   <div class="controls">
     <div class="search">
       <input id="q" type="search" autocomplete="off" spellcheck="false" autocapitalize="off"
-             placeholder="gene, or a pair &mdash; BRCA2 PARP1"
+             placeholder="Search for a gene or gene pair"
              role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list"
              aria-label="search for a gene or a gene pair">
       <ul id="sugg" role="listbox" aria-label="gene suggestions" hidden></ul>
@@ -54,6 +54,7 @@
     <div class="filters" id="filters"></div>
   </div>
 
+  <div id="examples"></div>
   <div id="notice" hidden></div>
 
   <main>
@@ -65,7 +66,7 @@
         <span>gene A</span><span>gene B</span>
         <span class="n" title="sigmoid of the log-odds; it orders pairs, it is not a probability">score</span>
         <span class="n lo" title="Deposited logit. Larger values are more SL-like. The sign alone does not determine the label.">log-odds</span>
-        <span class="s" title="Measured pairs show the training label or not used. Common-essential pairs are always excluded from training."><span class="wide">in training</span><span class="narrow">training</span></span>
+        <span class="s" title="Experimental label where available">Label</span>
       </div>
       <div id="scroller" tabindex="0" role="listbox" aria-label="prediction ranking">
         <div id="rows" role="presentation"></div>
@@ -75,17 +76,29 @@
                aria-label="position in the ranking">
         <span id="posinfo">&nbsp;</span>
       </div>
-      <div id="partners" aria-live="polite" hidden></div>
+
     </section>
 
     <aside id="detail" aria-live="polite" aria-label="pair detail"></aside>
   </main>
 
-  <footer>
-    <p>Scores order pairs. They are not probabilities, and the per-graph contributions
-       shown for a pair are approximate.</p>
-    <p id="prov">&nbsp;</p>
-  </footer>
+  <dialog id="methods">
+    <form method="dialog"><button class="action">Close</button></form>
+    <h2>About SLeigh</h2>
+    <p id="prov"></p>
+    <h3>Scores and ranks</h3>
+    <p>Higher scores indicate stronger predicted synthetic lethality. Scores are not calibrated probabilities. Global ranks include every pair. Unlabelled pairs lack a label in this dataset. SL and Non-SL are experimental labels. A label alone does not establish training membership.</p>
+    <p>Exclude CE removes common-essential genes. Changing eligibility recomputes partner ranks and Z-scores. Table filters preserve them.</p>
+    <h3>Specificity</h3>
+    <p>Each Z-score compares the pair score to one gene’s eligible partner scores. Min Z takes the lower value. Harmonic Z uses the harmonic mean of two positive values and otherwise takes the minimum. Δ Rank is score rank minus Min Z rank.</p>
+    <p>Unexpected hits have score ≥ 0.6 and Min Z &gt; 2, outside the score top 50 and inside the Min Z top 50. These exploratory cutoffs are adjustable.</p>
+    <h3>Model and network</h3>
+    <p>Contributions approximate the model log-odds. Hatched bars decrease the score. The model has no bias term. Shared neighbours describe support graphs and do not establish causality.</p>
+    <p>Direct partners follow the gene table. Two hops add high-scoring partners of those genes. Local degree depends on the drawing. Hub frequency counts appearances in other genes’ score top 50 under the selected eligibility filters.</p>
+    <h3>Downloads</h3>
+    <p>Export the filtered partner list, pair details or shared genes as CSV. Use SVG for figures and Edges CSV for network analysis.</p>
+  </dialog>
+  <footer>Scores rank pairs and are not calibrated probabilities.</footer>
 
 </div>
 

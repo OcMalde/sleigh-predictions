@@ -9,7 +9,9 @@
 
 import * as D from './data.js';
 import * as U from './universe.js';
-import { createBrowser } from './partners.js';
+import { csv, download, figure, initHelp } from './ui.js';
+import { buildNetwork, describe } from './network.js';
+import { createBrowser, partners } from './partners.js';
 
 /* ------------------------------------------------------------------------------ DOM helpers */
 
@@ -163,7 +165,7 @@ async function paint() {
   $('list').classList.toggle('haspred', S.hasPred);
   $('list').classList.toggle('hasscreen', showScreened);
   // The jump box follows the selected ranking. Narrow layouts keep its column visible.
-  $('jumplabel').textContent = filtered ? 'label-free rank' : S.noCE ? 'non-CE rank' : 'all-pair rank';
+  $('jumplabel').textContent = filtered ? 'unlabelled rank' : S.noCE ? 'non-CE rank' : 'all-pair rank';
   // the visible label is not the accessible name: without this the box stays "jump to a rank"
   // while its meaning flips between two numberings that both accept every value typed into it
   $('jump').setAttribute('aria-label',
@@ -205,7 +207,7 @@ async function paint() {
       showScreened
         ? el('span', { class: 's' },
             screened
-              ? (record.full && !record.nonRank ? el('span', {class:'tchip out',title:'Measured, excluded from training due to common essentiality'},'not used') : trainChip(cls)
+              ? (record.full && !record.nonRank ? el('span', {class:'chip',title:'Labelled CE pair'},'Labelled') : trainChip(cls)
                  || el('span', { class: 'yes', title: 'a screen of the dataset measured this pair' }))
               : null)
         : null);
@@ -320,7 +322,7 @@ async function goRaw(rank) {
     if (pr === null) {
       // the pair is a measured pair, so it has no row in this view — drop the filter for it
       $('f-pred').checked = false; S.pred = false;
-      note('A screen of the dataset measured this pair, so the predictions-only filter was turned off.');
+      note('Showing labelled pairs to include this result.');
       v = rank;
       updateCounts();                       // the header still said "N predictions" otherwise
     } else { v = pr; }
@@ -336,13 +338,13 @@ function buildFilters() {
     const cb = el('input', { type: 'checkbox', id, checked: checked, disabled: disabled });
     cb.checked = checked;
     cb.disabled = !!disabled;
-    const lab = el('label', { for: id, class: disabled ? 'off' : null, title: title || null },
+    const lab = el('label', { for: id, class: disabled ? 'off' : null, 'data-tip':title || null },
       cb, el('span', { text: label }));
     return lab;
   };
   $('filters').replaceChildren(
     mk('f-ce','Exclude CE',S.noCE,false,'Exclude pairs containing a common-essential gene'),
-    mk('f-pred','Label-free only',S.pred,!S.hasPred,'Exclude pairs measured in the seven training screens'));
+    mk('f-pred','Unlabelled only',S.pred,!S.hasPred,'Exclude pairs measured in the seven training screens'));
   const change = () => {
     S.pred = $('f-pred').checked;
     S.noCE = $('f-ce').checked;
@@ -365,9 +367,9 @@ function updateCounts() {
   const scope = S.noCE ? 'excluding CE' : 'including CE';
   $('universe').textContent = INT.format(viewTotal()) + ' ' + viewName() + ' · ' + scope;
   $('head').querySelector('.r').textContent = S.noCE ? 'non-CE' : 'all pairs';
-  $('head').querySelector('.p').textContent = 'label-free';
-  $('head').querySelector('.r').title = 'Rank among pairs ' + scope + ', including measured pairs';
-  $('head').querySelector('.p').title = 'Rank among label-free pairs ' + scope;
+  $('head').querySelector('.p').textContent = 'Unlabelled';
+  $('head').querySelector('.r').dataset.tip = 'Rank among pairs ' + scope + ', including measured pairs';
+  $('head').querySelector('.p').dataset.tip = 'Rank among label-free pairs ' + scope;
 
 }
 
@@ -384,9 +386,8 @@ function closeDetail() {
   S.cursorRank = null;
   S.gen++;                                   // anything still loading for the old selection stops
   $('detail').replaceChildren();
-  $('partners').hidden = true;
-  $('partners').replaceChildren();
   document.querySelector('main').classList.add('solo');
+  note('');
   setHash('');
   repaint();
 }
@@ -422,93 +423,111 @@ function dl(rows) {
   }
   return el('dl', null, out);
 }
-
-/**
- * The "in training" cell.  class.bin says what a screen of the dataset reported for this pair and
- * whether any of the three ensemble members was fitted on it.  Every SL pair and every robust
- * not-SL pair outside the common-essential set is trained on whole; only the lenient not-SL pool is
- * sampled, 376,851 of 3,318,297 per member, so "measured but not trained on" is always a lenient
- * not-SL pair.  Those get a hollow chip rather than an empty cell, which would read as "no screen
- * ever looked at this pair" -- the one thing it does not mean.
- */
-function trainChip(cls) {
-  const c = D.classInfo(cls);
-  if (!c) return null;
-  const what = c.sl ? 'SL' : 'not SL';
-  const weight = c.robust ? 'robust' : 'lenient';
-  if (!c.trained) {
-    return el('span', {
-      class: 'tchip out ' + (c.sl ? 'sl' : 'nsl'),
-      title: `a screen of the dataset reported ${what} (${weight}); no ensemble member was fitted `
-           + 'on it, because the lenient not-SL pool is sampled rather than taken whole',
-    }, 'not used');
+const graphNames=['Biological process','Cellular component','PPI (BioGRID)','Co-essentiality','Co-expression','Co-complex','Co-evolution','PPI (STRING)','Negative co-expression','Negative co-essentiality','Complementary evolution','Synthetic lethality'];
+const graphTips=['Similarity in GO biological processes','Similarity in GO cellular components','Protein interactions from BioGRID','Similar dependency profiles','Positively correlated expression','Membership in the same protein complex','Similar presence across species','Protein associations in STRING, which may be indirect','Negatively correlated expression','Negatively correlated dependency profiles','Complementary presence across species','Main synthetic lethality graph'];
+const graphInfo=k=>graphTips[k]+' · '+D.M.graphLabels[k];
+const btn=(text,onclick,active)=>el('button',{class:'action',type:'button',onclick,'aria-pressed':active},text);
+const info=text=>el('button',{type:'button',class:'info','data-tip':text,'aria-label':text},'i');
+function trainSaid(cls){
+  const c=D.classInfo(cls);
+  return c?(c.sl?'SL':'Non-SL'):'Labelled';
+}
+function trainChip(cls){
+  return el('span',{class:'chip '+(D.classInfo(cls)?.sl?'sl':'nsl')},trainSaid(cls));
+}
+function metrics(rows){
+  return el('div',{class:'metrics'},rows.map(([key,v])=>el('div',null,el('small',null,key),el('strong',null,v))));
+}
+function pairTools(a,b,gen,rows,rec,approx,overview,nbrBox,contribBox,labelBox){
+  const name=D.sym(a)+'-'+D.sym(b);
+  const state=S.sel;
+  const label=rec?(rec.label?'SL':'Non-SL'):'Unlabelled';
+  const ce=D.isCE(a)||D.isCE(b);
+  const mode=Number(S.noCE&&!ce)+2*Number(S.pred&&!rec);
+  const scope=(mode&1?'CE excluded':'CE included')+' · '+(mode&2?'Unlabelled only':'All labels');
+  const numericRows=rows.map(([key,v])=>[key,key.includes('rank')||key.includes('excluding CE')?String(v).replaceAll(',',''):v]);
+  const more=[['gene_A',D.sym(a)],['gene_B',D.sym(b)],['label',label],['specificity_scope',scope],...numericRows,
+    ...Array.from(approx.contrib,(v,i)=>['approx_'+D.M.graphLabels[i],v])];
+  const save=btn('Pair CSV',()=>csv(name,[more.map(r=>r[0]),more.map(r=>r[1])]));
+  save.disabled=true;
+  const tabs=el('div',{class:'tabs'});
+  const net=el('div',{id:'partners',hidden:true});
+  labelBox.replaceChildren(el('div',{class:'toolbar'},el('span',{class:'badge '+(rec?(rec.label?'sl':'nsl'):'')},label),
+    ce?el('span',{class:'essential'},'CE'):null,save),tabs);
+  labelBox.after(net);
+  const specific=el('div',{class:'block'},'Loading reciprocal ranks…');
+  overview.prepend(specific);
+  let loaded,networkReady=false;
+  function activate(idx,k){
+    state.tab=idx; syncURL();
+    [overview,nbrBox,net].forEach((item,i)=>{item.hidden=i!==idx;tabs.children[i].setAttribute('aria-pressed',String(i===idx));});
+    if(idx===1){
+      if(!loaded)loaded=loadShared(nbrBox,a,b,gen).catch(e=>{loaded=null;nbrBox.replaceChildren('Could not load evidence. ',btn('Retry',()=>activate(1,k)));console.warn(e);});
+      loaded.then(()=>{if(k!==undefined)nbrBox.reveal?.(k);});
+    }
+    if(idx===2 && !networkReady)net.textContent='Loading partners…';
+    if(idx===2 && networkReady)networkReady();
   }
-  return el('span', {
-    class: 'tchip ' + (c.sl ? 'sl' : 'nsl') + (c.robust ? ' rob' : ' len'),
-    title: `${what} · ${weight} · fitted on by at least one of the three ensemble members`,
-  }, what);
+  ['Overview','Shared neighbours','Network'].forEach((t,i)=>tabs.append(btn(t,()=>activate(i),i===0)));
+  renderContributions(contribBox,approx,k=>activate(1,k));
+  if(state.tab)activate(state.tab);
+  Promise.all([partners(a,mode),partners(b,mode)]).then(([left,right])=>{
+    if(gen!==S.gen)return;
+    const x=left.rows.find(r=>r.id===b),y=right.rows.find(r=>r.id===a);
+    if(!x||!y)throw new Error('Missing reciprocal rank');
+    const data=[['Partner rank',x.raw,y.raw],['Eligible partners',left.rows.length,right.rows.length],
+      ['Z-score',x.queryZ,y.queryZ],['Hub frequency',y.frequency,x.frequency]];
+    for(const [key,u,v] of data)more.push([key+'_A',u],[key+'_B',v]);
+    const line=items=>el('div',{class:'specific'},items.map(v=>el('span',null,v)));
+    specific.replaceChildren(el('div',{class:'t'},'Partner specificity ',info('Each column ranks the other gene among its eligible partners. Hub frequency counts top-50 lists containing the column gene. Labelled or CE pairs include their own category here.')),
+      el('small',{class:'dim'},scope),line(['',geneLink(a),geneLink(b)]),
+      line(['Partner rank',...data[0].slice(1).map((v,i)=>INT.format(v)+' / '+INT.format(data[1][i+1]))]),
+      line(['Z-score',x.queryZ.toFixed(2),y.queryZ.toFixed(2)]),
+      line(['Hub frequency',INT.format(y.frequency),INT.format(x.frequency)]));
+    save.disabled=false;
+    for(const r of [left,right])r.rows.sort((u,v)=>u.raw-v.raw||u.id-v.id);
+    const opts=state.options;
+    let count=state.count;
+    networkReady=()=>{
+      state.count=count;syncURL();
+      net.replaceChildren(el('div',{class:'toolbar'},'Per gene',...[10,20,30].map(n=>btn(n,()=>{count=n;networkReady();},count===n)),el('small',{class:'dim'},scope)));
+      const source=(g,r,exclude)=>({g,mode,meta:r.meta,all:r.rows,rows:r.rows.filter(v=>v.id!==exclude)});
+      drawExplorer(net,{...source(a,left,b),other:source(b,right,a)},count,opts,networkReady);
+    };
+    if(!net.hidden)networkReady();
+  }).catch(err=>{
+    specific.textContent=net.textContent='Partner rankings unavailable.';
+    save.disabled=false;
+    console.warn(err);
+  });
 }
-
-function trainSaid(cls) {
-  const c = D.classInfo(cls);
-  if (!c) return null;
-  const what = c.sl ? 'SL' : 'not SL';
-  return c.trained ? `in training as ${what}, ${c.robust ? 'robust' : 'lenient'}`
-                   : `measured as ${what}, not used in training`;
-}
-
-/** The line under a screen label: did the ensemble actually see this pair? */
-function trainedLine(cls, rankKind) {
-  const c = D.classInfo(cls);
-  if (c) {
-    return c.trained
-      ? 'in the training data of at least one of the three ensemble members'
-      : 'not in any member\u2019s training data: the lenient not-SL pool is sampled, '
-        + '376,851 of 3,318,297 per member';
-  }
-  if (rankKind === 'ce') {
-    return 'not in any member\u2019s training data: training leaves out every pair with a gene '
-         + 'that is essential in most cell lines';
-  }
-  return 'whether a member was fitted on it is not recorded in this payload';
-}
-
-function labelChip(rec) {
-  if (!rec) return null;
-  const studies = D.studyNames(rec.studies);
-  const txt = (rec.label ? 'SL' : 'not SL') + ' · ' + (rec.weight === 100 ? 'robust' : 'lenient');
-  return el('span', null,
-    el('span', { class: 'chip ' + (rec.label ? 'sl' : 'nsl'), text: txt }),
-    studies && studies.length ? el('span', { class: 'dim', text: ' ' + studies.join(', ') }) : null);
-}
-
-async function showPair(a, b, knownRank) {
+async function showPair(a, b, knownRank, initial) {
+  note('');
   if (a === b) return showGene(a);            // the last line of defence; see parseQuery
   if (a > b) { const t = a; a = b; b = t; }
   D.warmPairPath();
   const gen = ++S.gen;
-  S.sel = { a, b };
+  S.sel={a,b,tab:initial?.tab??0,count:initial?.count??10,
+    options:initial?.options??{two:false,k:5,cap:100,shared:false,size:'hub',expand:new Set()}};
   if (partnerList.active()) {
     if (partnerList.current() === a || partnerList.current() === b) partnerList.select(a,b);
     else { partnerList.reset(); $('f-ce').disabled = false; measureRows(); }
   }
-  setHash(`#pair=${encodeURIComponent(D.sym(a))},${encodeURIComponent(D.sym(b))}`);
+  syncURL();
 
   if (!partnerList.active()) $('q').value = D.sym(a) + ' ' + D.sym(b);
-  const head = el('span', null, geneLink(a), ' · ', geneLink(b));
+  const head = el('span', null, geneLink(a), ' × ', geneLink(b));
   const facts = el('div', { class: 'block' });
   const contribBox = el('div', { class: 'block' });
   const labelBox = el('div', { class: 'block' });
   const nbrBox = el('div', { class: 'block' });
-  panel(head, [facts, contribBox, labelBox, nbrBox]);
-  if (partnerList.active()) {
-    $('detail').prepend(el('button', {class:'link back-partners', type:'button',
-      onclick:() => $('gene-ranking').scrollIntoView({block:'start'})},
-      '← ' + D.sym(partnerList.current()) + ' partners'));
-  }
+  const overview=el('div',null,contribBox);
+  nbrBox.hidden=true;
+  panel(head,[facts,labelBox,overview,nbrBox]);
+  if(partnerList.active())$('detail').prepend(el('button',{class:'link back-partners',onclick:dismissPanel},'← '+D.sym(partnerList.current())+' network'));
   repaint();
 
-  facts.replaceChildren(el('span', { class: 'dim', text: 'locating…' }));
+  facts.replaceChildren(el('span', { class: 'dim', text: 'Loading pair…' }));
 
   // 1. the exact rank, from the ranking itself — never from the reconstruction
   let res;
@@ -533,21 +552,22 @@ async function showPair(a, b, knownRank) {
     if (gen !== S.gen) return;
     const rank = v => v == null ? 'measured' : INT.format(v);
     if (all) {
-      rows.push(['all-pair rank',rank(all.rank)],['label-free rank',rank(all.pred)]);
+      rows.push(['all-pair rank',rank(all.rank)],['unlabelled rank',rank(all.pred)]);
       const pct = 100 * all.rank / D.M.nAll;
       rows.push(['top, all pairs', (pct < 0.01 ? pct.toPrecision(2) : pct.toFixed(2)) + '%']);
     }
     if (!ce) {
       rows.push(['excluding CE',rank(res.rank)]);
-      if (S.hasPred) rows.push(['label-free, excluding CE',rank(pr)]);
+      if (S.hasPred) rows.push(['unlabelled, excluding CE',rank(pr)]);
     }
     rows.push(['score',fScore(D.sigmoid(lg))],['log-odds',fLogit(lg)]);
-    facts.replaceChildren(dl(rows),el('div',{class:'dim'},ce
-      ? 'Contains a common-essential gene. Excluded from training.'
-      : 'Ranks and log-odds from the deposited predictions.'));
+    facts.replaceChildren(metrics([['SLeigh score',fScore(D.sigmoid(lg))],
+      [all?'Global rank':'Non-CE rank',rank(all?all.rank:res.rank)],
+      ...(all?[['Top',rows[2][1]]]:[])]),
+      el('details',null,el('summary',null,'Rank details'),dl(rows)));
     if (!knownRank && !partnerList.active()) {
       if (ce && S.noCE) includeCE();
-      if (S.noCE) goRaw(res.rank).catch(reportError);
+      if (S.noCE) await goRaw(res.rank);
       else if (all) {
         if (S.pred && all.pred === null) {
           S.pred = $('f-pred').checked = false;
@@ -572,26 +592,10 @@ async function showPair(a, b, knownRank) {
   // 2. the reconstruction: contributions, and the logit they sum to
   const approx = await D.approxScore(a, b);
   if (gen !== S.gen) return;
-  renderContributions(contribBox, approx);
-
-  // 3. what the screens of the dataset reported, and whether the ensemble was fitted on it
-  const rec = await D.pairLabel(a, b);
-  if (gen !== S.gen) return;
-  const cls = res.kind === 'exact' ? await D.classAtRank(res.rank) : null;
-  if (gen !== S.gen) return;
-  const labKids = [el('div', { class: 't' }, 'Screen label'),
-    rec ? labelChip(rec)
-        : el('span', { class: 'dim' }, 'no screen of the dataset reports this pair, as SL or as not-SL')];
-  if (rec) labKids.push(el('div', { class: 'dim', style: 'margin-top:3px' }, trainedLine(cls, res.kind)));
-  labelBox.replaceChildren(...labKids);
-
-  // 4. where the two genes meet in the support graphs -- offered, not read (see renderShared)
-  renderShared(nbrBox, a, b, gen);
-
-  // 5. each gene's best-ranked partners, under the list -- also offered, not read
-  if (partnerList.active()) return;
-  if (ce) $('partners').hidden = true;
-  else offerPartners([a, b], gen);
+  const rec=await D.pairLabel(a,b);
+  if(gen!==S.gen)return;
+  syncURL();
+  pairTools(a,b,gen,rows,rec,approx,overview,nbrBox,contribBox,labelBox);
 }
 
 async function keepScanning(a, b, state, gen, facts) {
@@ -639,7 +643,29 @@ function graphColour(k) {
   return type ? TYPE_COLOUR[type] : 'var(--ink)';
 }
 
-function renderContributions(box, approx) {
+function exportContributions(order,vals,scale){
+  const pair=[S.sel.a,S.sel.b].map(D.sym);
+  const height=92+order.length*28;
+  const chart=sv('svg',{viewBox:'0 0 760 '+height,width:760,height,
+    'font-family':'Arial, sans-serif','font-size':14,fill:'#24283c'},
+    sv('rect',{width:760,height,fill:'white'}),
+    sv('text',{x:18,y:29,'font-size':18,'font-weight':700,text:pair.join(' × ')+' · Model contributions'}),
+    sv('text',{x:18,y:52,fill:'#60657a',text:'Approximate contributions to log-odds'}),
+    sv('text',{x:458,y:52,'text-anchor':'middle',text:'−          0          +'}),
+    sv('line',{x1:458,x2:458,y1:65,y2:height-16,stroke:'#bfc3d0'}));
+  order.forEach((k,i)=>{
+    const y=70+i*28,v=vals[k],w=Math.abs(v)*195/scale,c=graphColour(k);
+    if(v<0)chart.append(sv('pattern',{id:'hatch'+k,patternUnits:'userSpaceOnUse',width:5,height:5,
+      patternTransform:'rotate(45)'},sv('rect',{width:2,height:5,fill:c})));
+    chart.append(sv('rect',{x:18,y:y+3,width:8,height:8,fill:c}),
+      sv('text',{x:36,y:y+12,text:graphNames[k]}),
+      sv('rect',{x:v<0?458-w:458,y,width:w,height:14,fill:v<0?'url(#hatch'+k+')':c,stroke:c,'stroke-width':v<0?0.65:0}),
+      sv('text',{x:738,y:y+12,'text-anchor':'end',text:fLogit(v)}));
+  });
+  download(pair.join('-')+'-contributions.svg',new XMLSerializer().serializeToString(chart),'image/svg+xml');
+}
+
+function renderContributions(box, approx, openGraph) {
   const labels = D.M.graphLabels;
   const vals = Array.from(approx.contrib);
   const order = vals.map((v, k) => k).sort((p, q) => Math.abs(vals[q]) - Math.abs(vals[p]));
@@ -648,19 +674,15 @@ function renderContributions(box, approx) {
     const v = vals[k];
     const w = Math.abs(v) / scale * 50;      // 50% of the 64 px track either side of zero
     return el('div', { class: 'contrib' + (k === labels.length - 1 ? ' main' : '') },
-      el('span', { class: 'nm' },
-        el('i', { class: 'sw', style: `background:${graphColour(k)}` }), labels[k]),
+      el('button', {class:'nm',type:'button','data-tip':graphInfo(k),onclick:k<labels.length-1?()=>openGraph(k):null},
+        el('i',{class:'sw',style:'background:'+graphColour(k)}),graphNames[k]),
       el('span', { class: 'bar' },
         el('i', { class: v < 0 ? 'n' : 'p', style: `width:${w}%;--c:${graphColour(k)}` })),
       el('span', { class: 'v', text: fLogit(v) }));
   });
   box.replaceChildren(
-    el('div', { class: 't' }, 'Graph contributions'),
-    el('div', { class: 'dim', style: 'margin-bottom:4px' },
-      `approximate · they add up to ${fLogit(approx.logit)} · colours group the graphs by data `
-      + `type. A term's zero is real — the model has no bias term, so a `
-      + `graph that contributes nothing contributes 0. Hatched bars, left of the line, are terms `
-      + `that push the pair DOWN the ranking.`),
+    el('div',{class:'t'},'Model contributions ',info('Approximate contributions to log-odds. Hatched bars decrease the score. Colours group evidence types. Select a support graph to see shared neighbours.'),btn('SVG',()=>exportContributions(order,vals,scale))),
+    el('div',{class:'axis'},'← Decreases   ·   Increases →'),
     ...rows);
 }
 
@@ -744,7 +766,7 @@ function graphPanel(a, b, p, limit) {
   });
 
   for (const [x, g, anchor] of [[xa, a, 'start'], [xb, b, 'end']]) {
-    kids.push(sv('circle', { cx: x, cy: ymid, r: 4, fill: 'var(--purple)' }));
+    kids.push(sv('circle', { cx: x, cy: ymid, r: 4, fill: 'var(--accent)' }));
     kids.push(sv('text', { x, y: LABEL_Y, 'text-anchor': anchor, class: 'hb', text: D.sym(g) }));
   }
   return sv('svg', { class: 'gv', viewBox: `0 0 ${W} ${H}`, role: 'img',
@@ -752,28 +774,6 @@ function graphPanel(a, b, p, limit) {
       + `${drawn.length} shared neighbour${drawn.length === 1 ? '' : 's'} drawn`
       + (p.direct ? ', joined directly' : '') }, kids);
 }
-
-/**
- * The panels are NOT read when a pair opens.
- *
- * Measured against the live site: opening one pair costs 95 range requests, and 65 of them are the
- * eleven support graphs' adjacency for the two genes -- about 1.2 s of pure round trips, spent
- * whether or not anyone scrolls down to look.  Everything else in the pane (rank, score, the twelve
- * contributions, the screen label) needs 30.  So the section offers itself and reads the graphs on
- * demand.  Browsing the ranking pair by pair now costs nothing extra per pair.
- */
-function renderShared(box, a, b, gen) {
-  const go = el('button', { class: 'link', type: 'button' }, 'show shared neighbours');
-  go.addEventListener('click', () => {
-    if (gen !== S.gen) return;                     // the pane moved on while this sat unclicked
-    loadShared(box, a, b, gen).catch(reportError);
-  });
-  box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
-    el('div', { class: 'dim', style: 'margin-bottom:3px' },
-      'the genes each support graph joins to both of this pair'),
-    go);
-}
-
 async function loadShared(box, a, b, gen) {
   box.replaceChildren(el('div', { class: 't' }, 'Shared neighbours'),
     el('span', { class: 'dim' }, 'reading graphs…'));
@@ -798,26 +798,64 @@ async function loadShared(box, a, b, gen) {
   }
   panels.sort((u, v) => v.shared.length - u.shared.length || u.k - v.k);
 
-  const kids = [el('div', { class: 't' }, 'Shared neighbours')];
-  if (!panels.length) {
-    kids.push(el('span', { class: 'dim' },
-      'the two genes share no neighbour, and are joined in no support graph'));
-    box.replaceChildren(...kids);
-    return;
+  const byGene=new Map();
+  for(const p of panels)for(const r of p.shared){
+    if(!byGene.has(r.g))byGene.set(r.g,new Set());
+    byGene.get(r.g).add(p.k);
   }
-  // Panels are ordered by how many neighbours the pair shares, NOT by path strength: edge weights
-  // are not comparable across graphs (biogrid_ppi carries log counts up to ~4.3, the other ten are
-  // bounded at 1), so "strongest first" across panels would be meaningless and would put
-  // biogrid_ppi on top of almost every pair.  Strength orders the rows inside one panel, where the
-  // weights do come from the same graph.
-  kids.push(el('div', { class: 'dim', style: 'margin-bottom:2px' },
-    `${panels.length} of ${D.M.graphs.length} support graphs connect them`
-    + ' · most shared neighbours first, strongest paths first within a panel'
-    + ' · click a gene to open it'));
-  for (const p of panels) kids.push(panelBlock(a, b, p, PANEL_ROWS));
-  box.replaceChildren(...kids);
+  const rows=[...byGene].sort((a,b)=>b[1].size-a[1].size||D.sym(a[0]).localeCompare(D.sym(b[0])));
+  const graphs=panels.filter(p=>p.shared.length);
+  const grid=el('div',{class:'matrix'});
+  const details=el('div',{hidden:true});
+  const headings=['Gene','Graphs',...graphs.map(p=>graphNames[p.k])];
+  const exportRows=()=>csv(D.sym(a)+'-'+D.sym(b)+'-shared',[
+    headings,...rows.map(([id,set])=>[D.sym(id),set.size,...graphs.map(p=>+set.has(p.k))])]);
+  const group=el('div',{class:'toolbar'});
+  const show=byGraph=>{
+    details.hidden=!byGraph;grid.hidden=byGraph;
+    group.children[0].setAttribute('aria-pressed',String(!byGraph));
+    group.children[1].setAttribute('aria-pressed',String(byGraph));
+  };
+  group.append(btn('Shared genes ('+rows.length+')',()=>show(false),true),
+    btn('By evidence',()=>show(true),false),btn('CSV',exportRows),
+    info('A dot means both genes connect to this neighbour in the same graph. Counts indicate breadth of evidence. Graphs may overlap.'));
+  const sections=new Map();
+  for(const p of panels){
+    const sec=el('details',null,el('summary',null,graphNames[p.k]+' · '+p.shared.length+' shared'+(p.direct?' · Direct link':'')));
+    sec.addEventListener('toggle',()=>{
+      if(sec.open&&sec.children.length===1){
+        sec.append(panelBlock(a,b,p,PANEL_ROWS),btn('SVG',()=>figure(D.sym(a)+'-'+D.sym(b)+'-'+D.M.graphs[p.k],sec.querySelector('svg'))));
+      }
+    });
+    details.append(sec);sections.set(p.k,sec);
+  }
+  const msg=el('div',{class:'dim'});
+  box.reveal=k=>{
+    show(true);
+    for(const [idx,sec] of sections)sec.open=idx===k;
+    msg.textContent=sections.has(k)?'':graphNames[k]+' · no direct link or shared neighbour';
+    sections.get(k)?.scrollIntoView({block:'nearest'});
+  };
+  const pageSize=75;
+  let page=0;
+  function paintMatrix(){
+    const table=el('table',null,el('thead',null,el('tr',null,
+      headings.map((h,i)=>el('th',null,i<2?h:btn(h,()=>box.reveal(graphs[i-2].k)))))));
+    for(const [id,set] of rows.slice(page*pageSize,(page+1)*pageSize)){
+      table.append(el('tr',null,el('td',null,geneLink(id)),el('td',null,set.size),
+        graphs.map(p=>el('td',{'aria-label':graphNames[p.k]+(set.has(p.k)?' shared':' absent')},
+          set.has(p.k)?el('span',{style:'color:'+graphColour(p.k)},'●'):'·'))));
+    }
+    grid.replaceChildren();
+    if(rows.length>pageSize)grid.append(el('div',{class:'toolbar'},page?btn('Previous',()=>{page--;paintMatrix();}):null,
+      (page+1)+' / '+Math.ceil(rows.length/pageSize),(page+1)*pageSize<rows.length?btn('Next',()=>{page++;paintMatrix();}):null));
+    grid.append(rows.length?table:el('p',null,'No shared genes.'));
+  }
+  paintMatrix();
+  const direct=panels.filter(p=>p.direct).map(p=>graphNames[p.k]);
+  box.replaceChildren(group,el('p',{class:'dim'},direct.length?'Direct links · '+direct.join(', '):'No direct links'),msg,grid,details);
+  if(!rows.length)show(true);
 }
-
 /** One support graph's panel, with the toggle that draws the rest of its shared neighbours. */
 function panelBlock(a, b, p, limit) {
   const n = p.shared.length;
@@ -828,7 +866,7 @@ function panelBlock(a, b, p, limit) {
   if (p.direct) bits.push('joined directly');
   const head = el('div', { class: 'gh' },
     el('i', { class: 'sw', style: `background:${typeOf(p.k).colour}` }),
-    D.M.graphs[p.k],
+    graphNames[p.k],
     el('span', { class: 'dim', text: ` · ${bits.join(' · ')}` }));
   const block = el('div', { class: 'gpanel' }, head, graphPanel(a, b, p, limit));
   if (n > PANEL_ROWS) {
@@ -844,142 +882,86 @@ function panelBlock(a, b, p, limit) {
   return block;
 }
 
-
-/* ------------------------------------------------- best partners, as bubbles, under the list */
-
-const PARTNERS_N = [10, 30];
-
-/**
- * A gene's best-ranked partners as circles, under the list: size by rank, fill by what the screens
- * of the dataset said about the pair and whether a member trained on it.
- *
- * Cheap, but not free, so it is offered rather than drawn.  top.bin answers "this gene's 200
- * best-ranked partners" in ONE 1,600-byte range request, and the ranks come with it; what costs
- * something is the class of each pair, which is one 512-byte pred.bin block plus a class.bin window
- * per partner, their ranks being scattered over the backbone.  Ten partners is about twenty small
- * requests, thirty is about sixty.
- *
- * Size is the rank on a log scale, normalised within the strip -- the biggest circle is the gene's
- * best partner, the smallest its n-th.  The rank itself is printed under every circle, because a
- * normalised scale makes a gene whose partners are ranked 42 to 68 look as spread out as one whose
- * partners run from 1e3 to 1e7.
- */
-function partnerFill(cls) {
-  const p = NET_PEN[penOf(cls)];
-  // the circles are filled, so the network's double line becomes a hairline of paper inside the
-  // disc -- the same "doubled means robust" reading, at a size that cannot carry two strokes
-  return { col: p.col, dbl: p.dbl, what: lineSays(cls) };
-}
-
-function partnerStrip(g, rows) {
-  const PER = 10, CW = 76, CH = 70, TOP = 26;
-  const lines = Math.ceil(rows.length / PER);
-  const W = PER * CW, H = lines * CH;
-  const us = rows.map((r) => Math.log10(Math.max(1, r.rank)));
-  const lo = Math.min(...us), hi = Math.max(...us);
-  const kids = [];
-  rows.forEach((r, i) => {
-    const cx = (i % PER) * CW + CW / 2;
-    const cy = Math.floor(i / PER) * CH + TOP;
-    const t = hi > lo ? (hi - us[i]) / (hi - lo) : 1;
-    const rad = 8 + 13 * t;
-    const f = partnerFill(r.cls);
-    const description = r.table ? tableDescription(r) : 'non-CE rank ' + INT.format(r.rank);
-    const node = sv('g', { class: 'nd', tabindex: '0', role: 'button',
-      'aria-label': `open ${D.sym(g)} and ${D.sym(r.partner)}, ${description}, ${f.what}` },
-      sv('circle', { cx, cy, r: rad, fill: f.col, stroke: f.col, 'stroke-width': 1.6 }),
-      f.dbl ? sv('circle', { cx, cy, r: Math.max(2.5, rad - 2.8), fill: 'none',
-                             stroke: 'var(--paper)', 'stroke-width': 1.1 }) : null,
-      sv('text', { x: cx, y: cy + rad + 11, 'text-anchor': 'middle', class: 'bl',
-                   text: D.sym(r.partner) }),
-      sv('text', { x: cx, y: cy + rad + 21, 'text-anchor': 'middle', class: 'br',
-                   text: INT.format(r.rank) }),
-      sv('title', { text: `${D.sym(g)} — ${D.sym(r.partner)} · ${description} · ${f.what}` }));
-    const open = () => showPair(g, r.partner, r.table ? undefined : r.rank).catch(reportError);
-    node.addEventListener('click', open);
-    node.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
-    });
-    kids.push(node);
-  });
-  return sv('svg', { class: 'bub', viewBox: `0 0 ${W} ${H}`, role: 'img',
-    'aria-label': `${rows.length} best-ranked partners of ${D.sym(g)}` }, kids);
-}
-
-function partnerKey() {
-  const dot = (i) => {
-    const p = NET_PEN[i];
-    return sv('svg', { width: 10, height: 10, 'aria-hidden': 'true',
-        style: 'vertical-align:middle;margin:0 4px 0 10px' },
-      sv('circle', { cx: 5, cy: 5, r: 4, fill: p.col, stroke: p.col, 'stroke-width': 1 }),
-      p.dbl ? sv('circle', { cx: 5, cy: 5, r: 2.3, fill: 'none', stroke: 'var(--paper)',
-                             'stroke-width': 0.9 }) : null);
-  };
-  return el('div', { class: 'key' },
-    'size: rank, biggest first · ',
-    ...KEY_ORDER.filter((i) => i !== 5).flatMap((i) => [dot(i), NET_PEN[i].key]));
-}
-
-function partnersLead(genes) {
-  return genes.length > 1
-    ? `the pairs ${D.sym(genes[0])} and ${D.sym(genes[1])} rank highest in`
-    : `the pairs ${D.sym(genes[0])} ranks highest in`;
-}
-
-// A gene view owns its drawing even while its pair inspector is open.
-// The table supplies the rows in display order. Scrolling never changes membership.
-let tableView = null, drawing = null, limit = 10, revision = 0, pendingDraw;
-const mutualIndex = new Map();
-
-function tableChanged(view) {
-  tableView = view;
-  clearTimeout(pendingDraw);
+let tableView=null, limit=20, revision=0, pendingDraw;
+const config={two:false,k:5,cap:100,shared:false,size:'hub',expand:new Set()};
+function tableChanged(view){
+  tableView=view;
+  // Editing the table while viewing a pair must not cancel its network.
+  if(view && S.sel){syncURL();return;}
   revision++;
-  const box = $('partners');
-  if (!view) {
-    box.replaceChildren();
-    box.hidden = true;
-    if (!partnerList.active()) { drawing = null; limit = 10; }
-    return;
+  clearTimeout(pendingDraw);
+  if(view)renderTablePartners();
+}
+function renderTablePartners(){
+  if(!tableView || S.sel)return;
+  const box=$('partners');
+  if(!box)return;
+  const n=Math.min(limit,tableView.rows.length);
+  const out=el('output',{for:'network-limit'},n);
+  const slider=el('input',{id:'network-limit',type:'range',min:1,max:Math.max(1,tableView.rows.length),
+    value:Math.max(1,n),disabled:n<2,'aria-label':'Direct partners',oninput:()=>out.textContent=slider.value,
+    onchange:()=>{limit=+slider.value;renderTablePartners();$('network-limit').focus({preventScroll:true});}});
+  const row=el('div',{class:'toolbar'},el('label',{class:'network-limit'},'Partners',slider,out),
+    ...[10,30,100].filter(i=>i<=tableView.rows.length).map(i=>btn(i,()=>{limit=i;renderTablePartners();})),
+    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Grey regions group genes by biological process.'));
+  box.replaceChildren(row);
+  syncURL();
+  if(!n){box.append('No partners match the filters.');return;}
+  drawExplorer(box,tableView,n,config,renderTablePartners);
+}
+function drawExplorer(box,view,n,opts,refresh){
+  const ticket=++revision;
+  clearTimeout(pendingDraw);
+  const change=patch=>{Object.assign(opts,patch);refresh();};
+  const select=(name,values,current,fn)=>el('label',null,name+' ',el('select',{'aria-label':name,onchange:e=>fn(e.target.value)},
+    Object.entries(values).map(([v,text])=>el('option',{value:v,selected:String(current)===v},text))));
+  const controls=el('div',{class:'toolbar'},
+    btn('Direct',()=>change({two:false,expand:new Set(),shared:false}),!opts.two&&!opts.expand.size),
+    btn('Two hops',()=>change({two:true,expand:new Set()}),opts.two),
+    select('Size',{hub:'Hub frequency',local:'Local degree',score:'Score',equal:'Equal'},opts.size,v=>change({size:v})),
+    info('Hub frequency counts other genes whose score top 50 contains this gene. Local degree counts visible links. Score uses the query score or the higher score for two queries. A common minimum radius fits the longest gene name.'));
+  box.append(controls);
+  if(opts.two||opts.expand.size){
+    box.append(el('div',{class:'toolbar'},
+      select('Top per partner',Object.fromEntries(Array.from({length:10},(_,i)=>[i+1,i+1])),opts.k,v=>change({k:+v})),
+      select('Gene cap',{50:50,100:100,150:150,200:200},opts.cap,v=>change({cap:+v})),
+      el('label',null,el('input',{type:'checkbox',checked:opts.shared,onchange:e=>change({shared:e.target.checked})}),' Shared only'),
+      info('Second hops use raw score under the same CE and label filters. Shared requires two or more direct partners. The cap limits additions and always keeps direct partners.')));
   }
-  box.hidden = false;
-  renderTablePartners();
-}
-
-function screenBits(label) {
-  // Bit 3 marks gene-label records, which don't encode training membership.
-  return label ? 8 | label.label | (label.weight === 100 ? 2 : 0) : null;
-}
-
-function tableDescription(r) {
-  return `row ${r.rank} · score ${fScore(r.score)} · raw rank ${INT.format(r.raw)} · Min Z ${r.minZ.toFixed(2)} · Z rank ${INT.format(r.adjusted)} · gain ${INT.format(r.gain)}`;
-}
-
-async function tableNetwork(g, rows, mode) {
-  if (!mutualIndex.has(mode)) {
-    mutualIndex.set(mode, D.whole('reciprocal' + mode + '.bin').then(buf => {
-      if (buf.byteLength !== D.M.nGenes * 20) throw new Error('Invalid reciprocal partner index');
-      return new Uint16Array(buf);
-    }).catch(err => { mutualIndex.delete(mode); throw err; }));
-  }
-  const [index] = await Promise.all([mutualIndex.get(mode), D.loadGoCat().catch(() => false)]);
-  const neighbors = id => index.subarray(id * 10, id * 10 + 10);
-  const edges = rows.map(r => ({ a:g, b:r.id, star:true, cls:r.cls, tip:tableDescription(r) }));
-  for (const r of rows) {
-    for (const s of rows) {
-      if (s.id <= r.id || !neighbors(r.id).includes(s.id) || !neighbors(s.id).includes(r.id)) continue;
-      edges.push({a:r.id, b:s.id, star:false, cls:null, tip:'reciprocal top 10 by score'});
+  const status=el('div',{class:'dim',role:'status'},'Drawing network…');
+  box.append(status);
+  pendingDraw=setTimeout(async()=>{
+    try{
+      const d=await buildNetwork(view,n,opts);
+      if(ticket!==revision||!box.isConnected)return;
+      const menu=el('div',{class:'actions',hidden:true});
+      d.inspect=id=>{
+        const secondary=d.secondary.has(id);
+        const parent=d.edges.find(e=>e.b===id)?.a??view.g;
+        const expanded=opts.expand.has(id);
+        menu.hidden=false;
+        menu.replaceChildren(el('strong',null,D.sym(id)),d.freq(id)+' top-50 lists · '+d.degree.get(id)+' links',
+          btn('Pair with '+D.sym(parent),()=>showPair(parent,id).catch(reportError)),
+          btn('Re-centre',()=>showGene(id).catch(reportError)),
+          !secondary&&!opts.two?btn(expanded?'Collapse':'Expand gene',()=>{
+            if(expanded)opts.expand.delete(id);else opts.expand.add(id);
+            opts.shared=false;refresh();
+          }):'',btn('×',()=>menu.hidden=true));
+      };
+      const svg=networkSvg(d,Math.max(320,box.clientWidth));
+      const frame=networkViewport(svg);
+      const prefix=d.hubs.map(D.sym).join('-')+'-network';
+      frame.prepend(menu);
+      frame.querySelector('.net-zoom').append(btn('SVG',()=>figure(prefix,svg)),
+        btn('Edges CSV',()=>csv(prefix,[['source','target','type','label','detail','source_top50_count','target_top50_count'],
+          ...d.edges.map(e=>[D.sym(e.a),D.sym(e.b),e.kind,lineSays(e.cls),e.tip,d.freq(e.a),d.freq(e.b)])])));
+      const extra=opts.two||opts.expand.size?' · '+d.secondary.size+' new genes'+(d.omitted?' ('+d.omitted+' omitted)':'')+' · dashed = second hop by score':'';
+      status.replaceWith(el('div',{class:'dim'},(view.order||'Score ↓')+extra),frame,networkKey(d));
+    }catch(error){
+      if(ticket===revision){status.replaceChildren('Network unavailable. ',btn('Retry',refresh)); console.warn(error);}
     }
-  }
-  if (!(mode & 2)) {
-    await Promise.all(edges.filter(e => !e.star).map(async e => {
-      e.cls = screenBits(await D.pairLabel(e.a,e.b));
-    }));
-  }
-  return { hubs:[g], partners:rows.map(r => r.id), edges,
-    table:new Map(rows.map(r => [r.id,r])), hubRank:new Map(rows.map(r => [r.id,r.rank])) };
+  },100);
 }
-
 function networkViewport(svg) {
   const view = el('div', {class:'net-view', tabindex:0, 'aria-label':'Scrollable gene network'}, svg);
   const label = el('output', {'aria-live':'polite'});
@@ -1023,217 +1005,6 @@ function networkViewport(svg) {
   label.textContent = '100%';
   fitWidth();
   return frame;
-}
-
-function renderTablePartners() {
-  const box = $('partners'), ticket = ++revision;
-  clearTimeout(pendingDraw);
-  const {g, rows: source, order, mode} = tableView;
-  const rows = source.slice(0,limit).map((r,i) => ({
-    ...r, partner:r.id, rank:i+1, cls:screenBits(r.label), table:true,
-  }));
-  const controls = el('div', {class:'partner-actions'});
-  function action(label, fn) {
-    controls.append(el('button', {class:'link', type:'button', onclick:() => {
-      fn(); renderTablePartners();
-    }},label));
-  }
-  if (drawing !== 'network') action('Draw as a network', () => { drawing = 'network'; });
-  if (drawing !== 'strip') action('Show as a strip', () => { drawing = 'strip'; });
-  if (drawing) {
-    const value = el('output', {for:'network-limit'}, String(rows.length));
-    const slider = el('input', {id:'network-limit',type:'range',min:1,max:Math.max(1,source.length),
-      value:Math.max(1,rows.length),step:1,disabled:source.length<2,'aria-label':'Partners to draw'});
-    slider.addEventListener('input', () => { value.textContent = slider.value; });
-    // Commit on release so dragging doesn't repeatedly solve a force layout.
-    slider.addEventListener('change', () => {
-      limit = slider.valueAsNumber;
-      const focus = document.activeElement === slider;
-      renderTablePartners();
-      if (focus) $('network-limit').focus({preventScroll:true});
-    });
-    controls.append(el('label',{class:'network-limit'},'Partners',slider,value));
-    for (const n of [10,30,100]) {
-      if (n <= source.length) action('Show ' + n, () => { limit = n; });
-    }
-    action('Hide drawing', () => { drawing = null; });
-  }
-  box.replaceChildren(el('div', {class:'t'}, D.sym(g) + ' · table partners'),
-    el('div', {class:'dim'}, rows.length
-      ? `First ${rows.length} matching partners · ${order} · follows table sorting and filters`
-      : 'No matching partners. Change the filters to see the drawing.'), controls);
-  if (!rows.length || !drawing) return;
-  if (drawing === 'strip') {
-    box.append(partnerStrip(g,rows), el('div',{class:'key'},'Numbers and sizes follow table position.'),partnerKey());
-    return;
-  }
-  const status = el('div', {class:'dim',role:'status'}, 'Drawing network…');
-  box.append(status);
-  pendingDraw = setTimeout(async () => {
-    try {
-      const d = await tableNetwork(g,rows,mode);
-      if (revision !== ticket) return;
-      const svg = networkSvg(d, Math.max(320,Math.min(760,box.clientWidth)));
-      status.replaceWith(networkViewport(svg), el('div', {class:'key'},
-        'Each partner connects to the query. Extra links join mutual top-10 partners by raw score under the same CE and label settings. Hover for ranks or select a partner to inspect the pair.'),
-        networkKey(d));
-    } catch (e) {
-      if (revision !== ticket) return;
-      status.replaceChildren('Could not draw the network. ', el('button', {
-        class:'link', type:'button', onclick:renderTablePartners,
-      },'Retry'));
-      console.warn(e);
-    }
-  }, 100);
-}
-
-function offerPartners(genes, gen) {
-  const box = $('partners');
-  box.hidden = false;
-  const strip = el('button', { class: 'link', type: 'button' },
-    `show the ${PARTNERS_N[0]} best-ranked partners`);
-  strip.addEventListener('click', () => {
-    if (gen !== S.gen) return;
-    loadPartners(genes, PARTNERS_N[0], gen, 'strip').catch(reportError);
-  });
-  const net = el('button', { class: 'link', type: 'button' }, 'draw them as a network');
-  net.addEventListener('click', () => {
-    if (gen !== S.gen) return;
-    loadPartners(genes, PARTNERS_N[0], gen, 'network').catch(reportError);
-  });
-  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked non-CE partners'),
-    el('div', { class: 'dim' }, partnersLead(genes)),
-    strip, el('span', { class: 'dim' }, ' · '), net);
-}
-
-async function loadPartners(genes, n, gen, mode) {
-  const box = $('partners');
-  box.replaceChildren(el('div', { class: 't' }, 'Best-ranked non-CE partners'),
-    el('span', { class: 'dim' }, 'reading…'));
-  if (mode === 'network') return loadNetwork(genes, n, gen);
-  const strips = [];
-  for (const g of genes) {
-    const top = (await D.geneTop(g)).slice(0, n);
-    if (gen !== S.gen) return;
-    const cls = await Promise.all(top.map((r) => D.classAtRank(r.rank).catch(() => null)));
-    if (gen !== S.gen) return;
-    strips.push({ g, rows: top.map((r, i) => ({ ...r, cls: cls[i] })) });
-  }
-
-  const kids = [el('div', { class: 't' }, 'Best-ranked non-CE partners')];
-  for (const st of strips) {
-    if (!st.rows.length) {
-      kids.push(el('div', { class: 'strip' }, el('div', { class: 'sh' },
-        `${D.sym(st.g)} · ` + (D.isCE(st.g)
-          ? 'the compact network covers non-CE pairs only'
-          : 'no stored partners'))));
-      continue;
-    }
-    kids.push(el('div', { class: 'strip' },
-      el('div', { class: 'sh' },
-        el('i', { class: 'gene', text: D.sym(st.g) }),
-        ` · ${st.rows.length} best-ranked partners · click one to open the pair`),
-      partnerStrip(st.g, st.rows)));
-  }
-  kids.push(partnerKey());
-  kids.push(partnerSwitch(genes, n, gen, 'strip'));
-  box.replaceChildren(...kids);
-}
-
-/** The "show 30 instead / draw as a network" row that both views carry. */
-function partnerSwitch(genes, n, gen, mode) {
-  const row = el('div', { style: 'margin-top:5px' });
-  const add = (label, nn, mm) => {
-    const b = el('button', { class: 'link small', type: 'button' }, label);
-    b.addEventListener('click', () => {
-      if (gen !== S.gen) return;
-      loadPartners(genes, nn, gen, mm).catch(reportError);
-    });
-    if (row.firstChild) row.appendChild(el('span', { class: 'dim' }, ' · '));
-    row.appendChild(b);
-  };
-  const other = PARTNERS_N.find((v) => v !== n);
-  if (other) add(`show ${other} instead`, other, mode);
-  add(mode === 'network' ? 'back to the strip' : 'draw them as a network', n,
-      mode === 'network' ? 'strip' : 'network');
-  return row;
-}
-
-
-/* ------------------------------------------------- the same partners, drawn as a network */
-
-/**
- * A gene and its best-ranked partners as a grouped network: every gene drawn once, grouped into
- * shaded Gene Ontology areas, a line for every pair the drawing is about.
- *
- * The edge rule is the whole design.  "Y is among X's 200 best partners" joins almost everything to
- * almost everything -- measured over 40 genes, 39.5% of all possible partner pairs qualify at 30
- * partners, and BRCA2's best ten are a COMPLETE graph -- so that rule draws a hairball, not a
- * network.  Thresholding on rank barely helps (54-58%).  What works is RECIPROCITY: a line between
- * two partners only when each is among the other's ten best.  Over 57 genes that gives a median of
- * 10 lines among 30 partners, and 2 among 10 -- sparse enough to read, and it means something
- * stronger than proximity.
- *
- * Costs one 1,600-byte range per gene drawn (top.bin) plus a class lookup per line, so it is behind
- * a click like everything else here.
- */
-const NET_PARTNER_K = 10;        // reciprocity window: each must be in the other's K best
-
-function pkey(a, b) { return a < b ? a + ':' + b : b + ':' + a; }
-
-async function networkData(genes, n, gen) {
-  await D.loadGoCat().catch(() => false);
-  if (gen !== S.gen) return null;
-
-  const hubs = genes.slice();
-  const tops = new Map();
-  for (const g of hubs) {
-    tops.set(g, await D.geneTop(g));
-    if (gen !== S.gen) return null;
-  }
-  const partners = [], seen = new Set(hubs);
-  for (const g of hubs) {
-    for (const r of tops.get(g).slice(0, n)) {
-      if (!seen.has(r.partner)) { seen.add(r.partner); partners.push(r.partner); }
-    }
-  }
-  await Promise.all(partners.map(async (g) => { tops.set(g, await D.geneTop(g).catch(() => [])); }));
-  if (gen !== S.gen) return null;
-
-  const rankOf = new Map(), best10 = new Map();
-  for (const [g, list] of tops) {
-    best10.set(g, new Set(list.slice(0, NET_PARTNER_K).map((r) => r.partner)));
-    for (const r of list) rankOf.set(pkey(g, r.partner), r.rank);
-  }
-  // the rank under a partner is the rank of its pair WITH THE GENE THAT WAS OPENED (the better of
-  // the two when a pair was opened), never its best rank with some other node in the drawing
-  const hubRank = new Map();
-  for (const g of hubs) {
-    for (const r of tops.get(g).slice(0, n)) {
-      if (!hubRank.has(r.partner) || r.rank < hubRank.get(r.partner)) hubRank.set(r.partner, r.rank);
-    }
-  }
-
-  const edges = new Map();
-  const put = (a, b, star) => {
-    const k = pkey(a, b);
-    if (!edges.has(k)) edges.set(k, { a, b, rank: rankOf.get(k) || null, star });
-  };
-  for (const g of hubs) for (const r of tops.get(g).slice(0, n)) put(g, r.partner, true);
-  if (hubs.length === 2) put(hubs[0], hubs[1], true);
-  for (let i = 0; i < partners.length; i++) {
-    for (let j = i + 1; j < partners.length; j++) {
-      const a = partners[i], b = partners[j];
-      if (best10.get(a) && best10.get(b) && best10.get(a).has(b) && best10.get(b).has(a)) put(a, b, false);
-    }
-  }
-  const list = [...edges.values()];
-  await Promise.all(list.map(async (e) => {
-    e.cls = e.rank ? await D.classAtRank(e.rank).catch(() => null) : null;
-  }));
-  if (gen !== S.gen) return null;
-
-  return { hubs, partners, edges: list, hubRank, possible: partners.length * (partners.length - 1) / 2 };
 }
 
 /** Andrew's monotone chain, then one polygon whose equal-coloured stroke dilates and rounds it. */
@@ -1299,59 +1070,18 @@ function netRadius(sym) {
   return Math.max(12.5, Math.hypot(w / 2, NET_CAP / 2) + NET_INK_PAD);
 }
 
-/* One pen per screen-label class, used for a line, a gene's outline and a strip circle alike.
- * PURPLE is a pair no screen of the dataset has tested -- a prediction and nothing else, which is
- * what this page exists to show.  What a screen already settled is green (it reported SL) or grey
- * (it reported not SL), and recedes.  A robust label is the DOUBLE line: it is rare enough in a
- * drawing of thirty partners that doubling it costs nothing, and rare enough to be worth pointing
- * at.  The order is the precedence used for a gene's outline: a reported SL first, then untested,
- * then a reported not SL. */
-// w / dbl: the LINE.  cw: the gene's outline, which carries the colour only -- robust and lenient
-// share a width, because the outline says what a gene's neighbourhood holds, not how firmly.
-const DBL_SEP = 2.6;            // between the two strokes of a double line
-const NET_PEN = [
-  { col: 'var(--green)',  w: 1.2, dbl: true,  cw: 1.6, key: 'screened SL, robust' },
-  { col: 'var(--green)',  w: 1.5, dbl: false, cw: 1.6, key: 'screened SL' },
-  { col: 'var(--purple)', w: 1.3, dbl: false, cw: 1.5, key: 'never tested \u2014 prediction only' },
-  { col: 'var(--grey)',   w: 1.0, dbl: true,  cw: 1.2, key: 'screened not SL, robust' },
-  { col: 'var(--grey)',   w: 1.1, dbl: false, cw: 1.2, key: 'screened not SL' },
-  { col: 'var(--rule)',   w: 0.8, dbl: false, cw: 0.9, key: 'not recorded here' },
+
+const NET_PEN=[
+  {col:'var(--green)',w:1.55,cw:1.6,key:'SL'},
+  {col:'var(--accent)',w:1.3,cw:1.5,key:'Unlabelled'},
+  {col:'var(--grey)',w:1.15,cw:1.25,key:'Non-SL'}
 ];
-// reading order of the key: the prediction first, then what a screen settled, each rare robust
-// label right after the lenient one it qualifies
-const KEY_ORDER = [2, 1, 0, 4, 3, 5];
-
-/** A line in a pen: one stroke, or two parallel ones DBL_SEP apart for a robust label. */
-function penStroke(pen, x1, y1, x2, y2, ux, uy) {
-  const base = { stroke: pen.col, 'stroke-width': pen.w, 'stroke-linecap': 'round' };
-  if (!pen.dbl) return sv('line', { x1, y1, x2, y2, ...base });
-  const ox = -uy * DBL_SEP / 2, oy = ux * DBL_SEP / 2;
-  return [
-    sv('line', { x1: x1 + ox, y1: y1 + oy, x2: x2 + ox, y2: y2 + oy, ...base }),
-    sv('line', { x1: x1 - ox, y1: y1 - oy, x2: x2 - ox, y2: y2 - oy, ...base }),
-  ];
+const KEY_ORDER=[1,0,2];
+function penOf(cls){return cls==null?1:cls&1?0:2;}
+function lineSays(cls){return NET_PEN[penOf(cls)].key;}
+function penStroke(pen,x1,y1,x2,y2){
+  return sv('line',{x1,y1,x2,y2,stroke:pen.col,'stroke-width':pen.w,'stroke-linecap':'round'});
 }
-
-function penOf(cls) {
-  const c = D.classInfo(cls);
-  // No class byte means "no screen tested it" ONLY when the payload can answer at all: without
-  // pred_prefix.bin or class.bin every rank reads null, and calling that an untested pair would
-  // turn a missing file into a positive claim.
-  if (!c) return D.classAvailable() ? 2 : 5;
-  if (c.sl) return c.robust ? 0 : 1;
-  return c.robust ? 3 : 4;
-}
-/** The full sentence, for a tooltip: the key has no room for "not used in training". */
-function lineSays(cls) {
-  const c = D.classInfo(cls);
-  if (!c) {
-    return D.classAvailable() ? 'no screen of the dataset tested this pair \u2014 a prediction only'
-                              : 'this copy of the data does not say whether a screen tested it';
-  }
-  return `a screen reported ${c.sl ? 'SL' : 'not SL'} (${c.robust ? 'robust' : 'lenient'} label)`
-    + (c.trained || (cls & 8) ? '' : ', not used in training');
-}
-
 /**
  * Positions, deterministic, radii fixed.  Four things act at once:
  *   * a spring on each drawn pair INSIDE a category, pulling its two genes to a readable gap;
@@ -1479,7 +1209,8 @@ function rectsHit(a, b, pad) {
 
 function networkSvg(d, W) {
   const nodes = d.hubs.concat(d.partners);
-  const rad = new Map(nodes.map((g) => [g, netRadius(D.sym(g))]));
+  const baseRadius=Math.max(...nodes.map(g=>netRadius(D.sym(g))));
+  const rad=new Map(nodes.map(g=>[g,baseRadius+d.radius(g)]));
 
   // the outline of a gene is the strongest class among the lines that touch it
   const strongest = new Map(nodes.map((g) => [g, NET_PEN.length - 1]));
@@ -1620,9 +1351,7 @@ function networkSvg(d, W) {
     const ux = dx / len, uy = dy / len;
     const r1 = rad.get(e.a) + 1, r2 = rad.get(e.b) + 1;
     if (len <= r1 + r2 + 2) continue;
-    // a double line is two elements, so the whole pair goes in one group and the group carries
-    // the tooltip: a title on one of the two strokes answers only half the hovers
-    kids.push(sv('g', null,
+  kids.push(sv('g', e.kind==='Second hop'?{'stroke-dasharray':'4 4'}:null,
       penStroke(pen, p1[0] + ux * r1, p1[1] + uy * r1, p2[0] - ux * r2, p2[1] - uy * r2, ux, uy),
       sv('title', {
         text: `${D.sym(e.a)} — ${D.sym(e.b)}`
@@ -1637,31 +1366,28 @@ function networkSvg(d, W) {
     kids.push(sv('text', { x: A.cx, y: A.base, 'text-anchor': 'middle', class: 'ar', text: A.name }));
   }
 
-  // 4. the genes: white, the name inside, the outline carrying the strongest class it is part of
+  // Draw genes above the links.
   for (const g of nodes) {
     const [x, y] = pos.get(g);
     const isHub = d.hubs.includes(g);
     const pen = NET_PEN[strongest.get(g)];
     const rr = rad.get(g);
     const cat = D.goCat(g);
-    const rank = d.hubRank.get(g);
-    const description = isHub ? '' : d.table ? tableDescription(d.table.get(g))
-      : rank ? 'non-CE rank ' + INT.format(rank) : '';
+
+    const description=(d.table.has(g)?describe(d.table.get(g)):isHub?'Query':'Second hop')+
+      ' · '+d.freq(g)+' top-50 lists · '+d.degree.get(g)+' links';
     const node = sv('g', { class: 'nd' + (isHub ? ' hub' : ''), tabindex: isHub ? null : '0',
       role: isHub ? null : 'button',
       'aria-label': isHub ? null
-        : `open ${D.sym(g)} with ${D.sym(d.hubs[0])}${description ? ', ' + description : ''}` },
-      sv('circle', { cx: x, cy: y, r: rr, fill: 'var(--paper)',
-                     stroke: isHub ? 'var(--ink)' : pen.col,
-                     'stroke-width': isHub ? 2.2 : pen.cw }),
+        : `Explore ${D.sym(g)}${description ? ', ' + description : ''}` },
+      sv('circle',{cx:x,cy:y,r:rr,fill:isHub?'var(--accent)':d.secondary.has(g)?'var(--shade)':'var(--paper)',
+        stroke:isHub?'var(--accent)':pen.col,'stroke-width':isHub?2.2:pen.cw}),
       sv('text', { x, y: y + NET_CAP / 2, 'text-anchor': 'middle', class: 'gn', text: D.sym(g) }),
       sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}`
-        + (isHub ? ' · the gene you opened'
-                 : (description ? ' · ' + description : '')) }));
+        +' · '+description }));
     if (!isHub) {
       const open = () => {
-        if (document.fullscreenElement) document.exitFullscreen().catch(reportError);
-        showPair(d.hubs[0], g, d.table ? undefined : rank || undefined).catch(reportError);
+        d.inspect(g);
       };
       node.addEventListener('click', open);
       node.addEventListener('keydown', (ev) => {
@@ -1684,7 +1410,7 @@ function networkSvg(d, W) {
 function networkKey(d) {
   const n = NET_PEN.map(() => 0);
   for (const e of d.edges) n[penOf(e.cls)]++;
-  const kids = [el('span', { class: 'kh', text: 'Colour, on the lines and the gene outlines:' })];
+  const kids = [el('span', { class: 'kh', text: 'Links' })];
   for (const i of KEY_ORDER) {
     if (!n[i]) continue;
     const pen = NET_PEN[i];
@@ -1696,28 +1422,6 @@ function networkKey(d) {
   return el('div', { class: 'netkey' }, kids);
 }
 
-async function loadNetwork(genes, n, gen) {
-  const box = $('partners');
-  const d = await networkData(genes, n, gen);
-  if (!d || gen !== S.gen) return;
-  const W = Math.max(320, Math.min(760, Math.round(box.getBoundingClientRect().width) || 600));
-  const recip = d.edges.filter((e) => !e.star).length;
-  const nodes = d.hubs.length + d.partners.length;
-  const svg = networkSvg(d, W);
-  box.replaceChildren(
-    el('div', { class: 't' }, 'Best-ranked non-CE partners'),
-    el('div', { class: 'dim' },
-      `${partnersLead(genes)} · ${nodes} genes, each drawn once, grouped by what they do · `
-      + `click a gene to open its pair`),
-    svg,
-    el('div', { class: 'key' },
-      `every line is a pair SLeigh ranks high, never a known interaction · `
-      + `${d.edges.length - recip} run to the best-ranked partners, ${recip} more join two partners `
-      + `that are among each other's ${NET_PARTNER_K} best · hover a line for its rank`),
-    networkKey(d),
-    partnerSwitch(genes, n, gen, 'network'));
-}
-
 function includeCE() {
   S.noCE = $('f-ce').checked = false;
   S.top = 1;
@@ -1726,81 +1430,23 @@ function includeCE() {
   note('Common-essential genes included to show this result.');
 }
 
-async function showGene(g, restore = false) {
-  $('q').value = D.sym(g);
-  S.cursorRank = null;
-  S.pgen++;
-  if (D.isCE(g) && S.noCE) includeCE();
-  $('f-ce').disabled = D.isCE(g);
-  if (restore) partnerList.select(null,null);
-  else partnerList.show(g, Number(S.noCE)+2*Number(S.pred)).catch(reportError);
-  D.warmPairPath();
-  const gen = ++S.gen;
-  S.sel = null;
-  setHash(`#gene=${D.sym(g)}`);
-  const head = el('span', null, el('i', { class: 'gene', text: D.sym(g) }),
-    D.isCE(g) ? el('span', { class: 'chip ce', text: 'common-essential' }) : null);
-  const topBox = el('div', { class: 'block' });
-  const labBox = el('div', { class: 'block' });
-  panel(head, [topBox, labBox]);
-  if (matchMedia('(max-width: 1040px)').matches) {
-    $('gene-ranking').scrollIntoView({block:'start'});
-  }
 
+async function showGene(g,restore=false,initial){
+  note('');
+  $('q').value=D.sym(g);
+  S.cursorRank=null;
+  S.pgen++;S.gen++;S.sel=null;
+  if(D.isCE(g)&&S.noCE)includeCE();
+  $('f-ce').disabled=D.isCE(g);
+  if(!initial&&partnerList.current()!==g) config.expand.clear();
+  const box=el('div',{id:'partners'},'Loading network…');
+  panel(el('span',null,geneLink(g),' · Network'),[box]);
+  if(restore){partnerList.select(null,null);renderTablePartners();}
+  else partnerList.show(g,Number(S.noCE)+2*Number(S.pred),initial).catch(reportError);
+  syncURL();
   repaint();
-
-  topBox.replaceChildren(el('div', { class: 't' }, 'Non-CE ranks · including measured pairs'),
-    el('span', { class: 'dim' }, 'reading…'));
-  const top = D.isCE(g) ? [] : await D.geneTop(g);
-  if (gen !== S.gen) return;
-  if (!top.length) {
-    topBox.replaceChildren(el('div', { class: 't' }, 'Partner ranking'),
-      el('span', { class: 'dim' }, D.isCE(g)
-        ? 'See the full partner list for this common-essential gene.'
-        : 'none stored for this gene'));
-  }
-
-  // the gene's screen labels, which also say which of its best partners were already measured
-  const labs = await D.geneLabels(g);
-  if (gen !== S.gen) return;
-  const measured = new Set(labs.map((r) => r.partner));
-
-  if (top.length) {
-    // No logit column here: a gene's 25 best partners are spread over as many 65,536-rank gzip
-    // blocks, and pulling them all would cost ~775 KB for one panel.  Rank is the useful number;
-    // the pair panel gives the logit for the one pair you open.
-    const shown = top.slice(0, 25);
-    const rows = shown.map((rec) => el('li', null,
-      el('span', null,
-        el('button', {
-          class: 'link', type: 'button',
-          onclick: () => showPair(g, rec.partner, rec.rank).catch(reportError),
-        },
-          el('i', { class: 'gene', text: D.sym(rec.partner) })),
-        measured.has(rec.partner)
-          ? el('span', { class: 'chip', title: 'a screen of the dataset measured this pair, as SL '
-              + 'or as not-SL; open the pair to see what it reported and whether the ensemble was '
-              + 'fitted on it', text: 'measured' })
-          : null),
-      el('span', null, INT.format(rec.rank))));
-    topBox.replaceChildren(
-      el('div', { class: 't' }, 'Non-CE ranks · including measured pairs'),
-      el('div', { class: 'dim', style: 'margin-bottom:3px' },
-        `top ${shown.length} of ${INT.format(top.length)} stored \u00b7 by rank`),
-      el('ul', { class: 'nbr' }, rows));
-  }
-
-  const sl = labs.filter((r) => r.label).length;
-  labBox.replaceChildren(
-    el('div', { class: 't' }, 'Screen labels'),
-    labs.length
-      ? el('div', null, dl([
-        ['pairs measured', INT.format(labs.length)],
-        ['reported SL', INT.format(sl)],
-      ]))
-      : el('span', { class: 'dim' }, 'this gene appears in no screen label'));
+  if(matchMedia('(max-width: 1040px)').matches)(restore?box:$('gene-ranking')).scrollIntoView({block:'start'});
 }
-
 /* -------------------------------------------------------------------------------------- search */
 
 /* The hyphen is the ONLY non-alphanumeric character in any of the 20,058 symbols, and 284 of
@@ -1930,33 +1576,91 @@ function setupSearch() {
 
 function setHash(h) { S.lastHash = h; if (location.hash !== h) history.replaceState(null, '', h || location.pathname); }
 
-function fromHash() {
-  const h = decodeURIComponent(location.hash || '');
-  let m;
-  if ((m = /^#pair=(.+)$/i.exec(h))) {
-    // parseQuery handles both the comma form this page writes and the older A-B form
-    const r = parseQuery(m[1]);
-    if (r.kind === 'pair') {
-      $('q').value = `${D.sym(r.a)} ${D.sym(r.b)}`;
-      showPair(r.a, r.b).catch(reportError);
-      return true;
+function writeConfig(p,prefix,opts){
+  for(const k of ['k','cap','size'])p.set(prefix+k,opts[k]);
+  for(const k of ['two','shared'])if(opts[k])p.set(prefix+k,1);
+  if(opts.expand.size)p.set(prefix+'expand',[...opts.expand].map(D.sym).join(','));
+}
+function readConfig(p,prefix){
+  const get=k=>p.get(prefix+k);
+  return {two:get('two')==='1',shared:get('shared')==='1',k:clamp(parseInt(get('k'))||5,1,10),
+    cap:[50,100,150,200].includes(+get('cap'))?+get('cap'):100,
+    size:['hub','local','equal','score'].includes(get('size'))?get('size'):'hub',
+    expand:new Set((get('expand')||'').split(',').map(s=>D.M.bySymbol.get(s.toUpperCase())).filter(Number.isInteger))};
+}
+function syncURL(){
+  const p=new URLSearchParams();
+  if(S.sel){
+    p.set('pair',[S.sel.a,S.sel.b].map(D.sym).join(','));
+    if(S.sel.tab)p.set('tab',S.sel.tab);
+    if(S.sel.tab===2){
+      p.set('per',S.sel.count);
+      writeConfig(p,'p_',S.sel.options);
     }
-    // #pair=X,X is one gene twice; parseQuery turns it into a gene, and the link must still land
-    // somewhere rather than leaving the pane blank
-    if (r.kind === 'gene') {
-      $('q').value = D.sym(r.g);
-      showGene(r.g).catch(reportError);
-      return true;
-    }
-  } else if ((m = /^#gene=(\S+)$/i.exec(h))) {
-    const g = D.M.bySymbol.get(m[1].toUpperCase());
-    if (g !== undefined) { $('q').value = m[1]; showGene(g).catch(reportError); return true; }
-  } else if ((m = /^#rank=(\d+)$/.exec(h))) {
-    goView(Number(m[1])); return true;
   }
+  if(partnerList.active())p.set('gene',D.sym(partnerList.current()));
+  p.set('mode',Number(S.noCE)+2*Number(S.pred));
+  if(tableView){
+    const t=tableView.settings;
+    p.set('sort',t.key);p.set('asc',Number(t.asc));
+    for(const k of ['text','score','minZ'])if(t[k])p.set(k,t[k]);
+    if(t.rise)p.set('rise',1);
+    p.set('columns',t.columns.join(','));
+    p.set('n',limit);
+    writeConfig(p,'',config);
+  }
+  if(!partnerList.active()&&!S.sel)p.set('rank',S.top);
+  setHash('#'+p.toString().replaceAll('%2C',','));
+}
+function fromHash(){
+  const p=new URLSearchParams(location.hash.slice(1));
+  if(!location.hash)return false;
+  const mode=['0','1','2','3'].includes(p.get('mode'))?+p.get('mode'):3;
+  S.pred=$('f-pred').checked=!!(mode&2)&&S.hasPred;
+  S.noCE=$('f-ce').checked=!!(mode&1);
+  updateCounts();
+  const id=name=>D.M.bySymbol.get(name.toUpperCase());
+  const g=id(p.get('gene')||'');
+  if(g!==undefined){
+    const fields=['name','score','raw','minZ','adjusted','gain','queryZ','partnerZ','harmonicZ','frequency'];
+    const settings={key:fields.includes(p.get('sort'))?p.get('sort'):'raw',asc:p.get('asc')!=='0',
+      text:p.get('text')||'',score:p.get('score')||'',minZ:p.get('minZ')||'',rise:p.has('rise'),
+      columns:p.has('columns')?fields.filter(k=>k==='name'||p.get('columns').split(',').includes(k)):undefined};
+    limit=clamp(parseInt(p.get('n'))||20,1,100);
+    Object.assign(config,readConfig(p,''));
+    showGene(g,false,settings).catch(reportError);
+  }
+  if(p.has('pair')){
+    const r=parseQuery(p.get('pair'));
+    if(r.kind==='pair'){
+      if(g===undefined && partnerList.active()){partnerList.reset();$('f-ce').disabled=false;measureRows();}
+      showPair(r.a,r.b,null,{tab:[1,2].includes(+p.get('tab'))?+p.get('tab'):0,
+        count:[10,20,30].includes(+p.get('per'))?+p.get('per'):10,options:readConfig(p,'p_')}).catch(reportError);
+      return true;
+    }
+    if(r.kind==='gene'){showGene(r.g).catch(reportError);return true;}
+  }
+  if(g!==undefined)return true;
+  if(/^\d+$/.test(p.get('rank'))){if(partnerList.active()||S.sel)closeDetail();goView(Number(p.get('rank')));return true;}
   return false;
 }
-
+function setupHeader(){
+  initHelp();
+  $('examples').append('Try ',...['CDH1','ARID1A','BRCA2 PARP1'].map(s=>btn(s.replace(' ',' × '),()=>{
+    const r=parseQuery(s);
+    (r.kind==='gene'?showGene(r.g):showPair(r.a,r.b)).catch(reportError);
+  })));
+  const copy=btn('Copy link',async()=>{
+    syncURL();
+    try{await navigator.clipboard.writeText(location.href);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy link',1500);}
+    catch{window.prompt('Copy this link',location.href);}
+  });
+  $('head').removeAttribute('aria-hidden');
+  for(const span of $('head').querySelectorAll('span[title]')){
+    span.dataset.tip=span.title;span.removeAttribute('title');span.tabIndex=0;
+  }
+  $('nav').append(btn('Methods',()=>$('methods').showModal()),copy);
+}
 function wire() {
   window.addEventListener('resize', partnerList.refresh);
   const sc = $('scroller');
@@ -1997,8 +1701,9 @@ function wire() {
   // One handler for the page.  The arrows always act on the list -- stepping the open pair to
   // the next one, or scrolling when nothing is open -- and never scroll the document.
   document.addEventListener('keydown', (e) => {
+    if($('methods').open)return;
     const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
       if (e.key === 'Escape') t.blur();
       return;                                  // the search box owns its own arrows
     }
@@ -2053,6 +1758,7 @@ async function main() {
   buildFilters();
   updateCounts();
   measureRows();
+  setupHeader();updateCounts();
   setupSearch();
   wire();
 
