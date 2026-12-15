@@ -94,10 +94,10 @@ export function arrange(stations, edges) {
       const top=y+(band.height-lane.height)/2;
       const cx=x+lane.width/2;
       const cy=top+lane.offset;
-      // Each lane contains one exact membership set. Split its outline
-      // at the stations, with names on opposite sides for shared genes.
+      // Each lane contains one exact membership set. Place names on
+      // opposite sides of the stations for shared genes.
       const {cats,above,maxR}=lane;
-      regions.push({x:x+2,y:top+2,w:lane.width-4,h:lane.height-4,cy,cats});
+      regions.push({x:x+2,y:top+2,w:lane.width-4,h:lane.height-4});
       cats.forEach((c,i)=>{
         const dy=i<above ? -maxR-19-16*(above-1-i) : maxR+19+16*(i-above);
         labels.push({x:cx,y:cy+dy,w:c.width+8,h:16,name:c.name});
