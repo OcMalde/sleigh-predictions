@@ -1,4 +1,4 @@
-import {arrange,routeMap,extensions} from './metro.js';
+import {routeMap} from './metro.js';
 /* app.js — SLeigh prediction browser.
  *
  * The page shows one thing: the ranking.  Everything else (search, filters, the detail pane)
@@ -904,7 +904,7 @@ function renderTablePartners(){
     onchange:()=>{limit=+slider.value;renderTablePartners();$('network-limit').focus({preventScroll:true});}});
   const row=el('div',{class:'toolbar'},el('label',{class:'network-limit'},'Partners',slider,out),
     ...[10,30,100].filter(i=>i<=tableView.rows.length).map(i=>btn(i,()=>{limit=i;renderTablePartners();})),
-    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Each gene belongs to all the GO groups named in its section. Grey extensions indicate a shared GO group. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
+    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. White gaps separate GO groups. Shared genes sit on their boundaries where space allows. Hover or focus a group name to highlight its members. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
   box.replaceChildren(row);
   syncURL();
   if(!n){box.append('No partners match the filters.');return;}
@@ -1048,7 +1048,7 @@ function penStroke(pen,x1,y1,x2,y2){
   return sv('line',{x1,y1,x2,y2,stroke:pen.col,'stroke-width':pen.w,'stroke-linecap':'round'});
 }
 function categories(g){
-  return D.goGroups(g).map(c=>({...c,id:c.i,width:measure(c.name,12,'bold')}));
+  return D.goGroups(g).map(c=>({...c,id:c.i,width:measure(c.name,15,'bold')}));
 }
 async function networkSvg(d,W){
   const nodes=d.hubs.concat(d.partners);
@@ -1058,23 +1058,41 @@ async function networkSvg(d,W){
   for(const e of d.edges)for(const id of [e.a,e.b])strongest.set(id,Math.min(strongest.get(id),penOf(e.cls)));
   const stations=nodes.map(id=>({id,r:rad.get(id),cats:categories(id)}));
   const edges=d.edges.map(e=>[e.a,e.b]);
-  const {pos,width:bw,height:bh,regions,labels}=arrange(stations,edges);
-  const paths=await routeMap({width:bw,height:bh,edges,labels,
-    nodes:stations.map(({id,r})=>({id,r,x:pos.get(id)[0],y:pos.get(id)[1]}))});
-  if(!paths)return null;
-  const kids=[],links=[];
-  const regionFill='#ededed';
-  for(const {d:path,name} of extensions(regions)){
-    kids.push(sv('path',{d:path,fill:regionFill,stroke:'none',class:'go-extension'},
-      sv('title',{text:'Shared GO group · '+name})));
+  const scene=await routeMap({stations,edges});
+  if(!scene)return null;
+  const {nodes:placed,width:bw,height:bh,labels,areas,paths}=scene;
+  const pos=new Map(placed.map(({id,x,y})=>[id,[x,y]]));
+  const kids=[],links=[],layers=new Map(),symbols=new Map();
+  // SVG strokes are centred on the shared boundary. Keep the same ratio
+  // on screen and in the SVG export, independently of zoom and node sizing.
+  const meanDiameter=2*placed.reduce((sum,s)=>sum+s.r,0)/Math.max(1,placed.length);
+  const frontier=Math.max(15,.20*meanDiameter);
+  // Paint gutters last so a neighbouring fill cannot narrow a rounded turn.
+  const gutters=sv('g',{class:'go-gaps',fill:'none',stroke:'#fff',
+    'stroke-width':frontier,'stroke-linejoin':'round','pointer-events':'none'});
+  for(const {id,name} of labels){
+    const layer=sv('g',{class:'go-territory','data-go':name,color:'#ededed','pointer-events':'none'},
+      sv('path',{d:areas[id],fill:'currentColor','fill-rule':'evenodd'}));
+    gutters.append(sv('path',{d:areas[id]}));
+    layers.set(id,layer);
+    kids.push(layer);
   }
-  for(const {x,y,w,h} of regions){
-    kids.push(sv('rect',{x,y,width:w,height:h,rx:Math.min(26,w*.24,h*.24),
-      fill:regionFill,stroke:'none'}));
+  kids.push(gutters);
+  function trace(ids,term=null){
+    for(const [id,layer] of layers){
+      layer.setAttribute('color',ids==null?'#ededed':ids.includes(id)?'#d1d6e0':'#f8f8f8');
+    }
+    for(const [g,node] of symbols){
+      node.style.opacity=term==null||D.goGroups(g).some(c=>c.i===term)?'1':'.19';
+    }
+    for(const link of links)link.style.opacity=term==null?'1':'.14';
   }
-  for(const {x,y,name} of labels){
-    kids.push(sv('text',{x,y:y+4,'text-anchor':'middle',fill:'#111',
-      style:'font-size:12px;font-weight:700',text:name}));
+  for(const {x,y,name,id} of labels){
+    const label=sv('text',{x,y:y+5,'text-anchor':'middle',fill:'#111',tabindex:'0',
+      class:'go-name',style:'font-size:15px;font-weight:700;cursor:default',text:name});
+    for(const event of ['pointerenter','focus'])label.addEventListener(event,()=>trace([id],id));
+    for(const event of ['pointerleave','blur'])label.addEventListener(event,()=>trace(null));
+    kids.push(label);
   }
   d.edges.forEach((e,i)=>{
     const pen=NET_PEN[penOf(e.cls)];
@@ -1088,6 +1106,7 @@ async function networkSvg(d,W){
     kids.push(group);
   });
   function focusGene(id){
+    trace(id==null?null:D.goGroups(id).map(c=>c.i));
     links.forEach((group,i)=>{
       const active=edges[i].includes(id);
       group.style.opacity=id==null||active?'1':'.1';
@@ -1133,6 +1152,7 @@ async function networkSvg(d,W){
     }
     for(const event of ['pointerenter','focus'])node.addEventListener(event,()=>focusGene(g));
     for(const event of ['pointerleave','blur'])node.addEventListener(event,()=>focusGene(null));
+    symbols.set(g,node);
     kids.push(node);
   }
 

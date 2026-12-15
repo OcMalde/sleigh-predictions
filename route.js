@@ -1,6 +1,9 @@
 // Eight-direction grid search. A cell stores the best arrival direction, a
 // bounded-memory approximation to the figure's direction-indexed search.
-self.onmessage=({data:{nodes,edges,width,height,labels=[]}})=>{
+import {layout} from './territories.js';
+
+self.onmessage=({data:{stations,edges}})=>{
+  const {nodes,width,height,labels,areas}=layout(stations,edges);
   const step=edges.length>300?8:edges.length>100?6:4;
   const nx=Math.ceil(width/step)+1,ny=Math.ceil(height/step)+1,n=nx*ny;
   const blocked=new Int32Array(n).fill(-1),used=new Float32Array(n);
@@ -98,5 +101,5 @@ self.onmessage=({data:{nodes,edges,width,height,labels=[]}})=>{
     return path+' L'+points.at(-1);
   }
   const paths=edges.map(([a,b])=>route(a,b));
-  self.postMessage(paths);
+  self.postMessage({paths,nodes,width,height,labels,areas});
 };
