@@ -1,4 +1,4 @@
-import {routeMap} from './metro.js';
+import {routeMap} from './metro.js?v=2';
 /* app.js — SLeigh prediction browser.
  *
  * The page shows one thing: the ranking.  Everything else (search, filters, the detail pane)
@@ -965,7 +965,8 @@ function drawExplorer(box,view,n,opts,refresh){
       const extra=opts.two||opts.expand.size?' · '+d.secondary.size+' new genes'+(d.omitted?' ('+d.omitted+' omitted)':'')+' · dashed = second hop by score':'';
       status.replaceWith(el('div',{class:'dim'},(view.order||'Score ↓')+extra),frame,networkKey(d));
     }catch(error){
-      if(ticket===revision){status.replaceChildren('Network unavailable. ',btn('Retry',refresh)); console.warn(error);}
+      if(ticket===revision){status.replaceChildren('Network unavailable. ',btn('Retry',refresh),' ',
+          btn('Reload dashboard',()=>location.reload())); console.warn(error);}
     }
   },100);
 }
