@@ -1,4 +1,4 @@
-import {arrange,routeMap} from './metro.js';
+import {arrange,routeMap,extensions} from './metro.js';
 /* app.js — SLeigh prediction browser.
  *
  * The page shows one thing: the ranking.  Everything else (search, filters, the detail pane)
@@ -904,7 +904,7 @@ function renderTablePartners(){
     onchange:()=>{limit=+slider.value;renderTablePartners();$('network-limit').focus({preventScroll:true});}});
   const row=el('div',{class:'toolbar'},el('label',{class:'network-limit'},'Partners',slider,out),
     ...[10,30,100].filter(i=>i<=tableView.rows.length).map(i=>btn(i,()=>{limit=i;renderTablePartners();})),
-    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Each gene belongs to all the GO groups named in its grey region. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
+    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Each gene belongs to all the GO groups named in its section. Grey extensions indicate a shared GO group. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
   box.replaceChildren(row);
   syncURL();
   if(!n){box.append('No partners match the filters.');return;}
@@ -1063,9 +1063,14 @@ async function networkSvg(d,W){
     nodes:stations.map(({id,r})=>({id,r,x:pos.get(id)[0],y:pos.get(id)[1]}))});
   if(!paths)return null;
   const kids=[],links=[];
+  const regionFill='#ededed';
+  for(const {d:path,name} of extensions(regions)){
+    kids.push(sv('path',{d:path,fill:regionFill,stroke:'none',class:'go-extension'},
+      sv('title',{text:'Shared GO group · '+name})));
+  }
   for(const {x,y,w,h} of regions){
     kids.push(sv('rect',{x,y,width:w,height:h,rx:Math.min(26,w*.24,h*.24),
-      fill:'#ededed',stroke:'none'}));
+      fill:regionFill,stroke:'none'}));
   }
   for(const {x,y,name} of labels){
     kids.push(sv('text',{x,y:y+4,'text-anchor':'middle',fill:'#111',

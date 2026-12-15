@@ -97,7 +97,7 @@ export function arrange(stations, edges) {
       // Each lane contains one exact membership set. Place names on
       // opposite sides of the stations for shared genes.
       const {cats,above,maxR}=lane;
-      regions.push({x:x+2,y:top+2,w:lane.width-4,h:lane.height-4});
+      regions.push({x:x+2,y:top+2,w:lane.width-4,h:lane.height-4,cats});
       cats.forEach((c,i)=>{
         const dy=i<above ? -maxR-19-16*(above-1-i) : maxR+19+16*(i-above);
         labels.push({x:cx,y:cy+dy,w:c.width+8,h:16,name:c.name});
@@ -122,4 +122,39 @@ export function routeMap(scene){
     worker.onerror=e=>{stop();reject(new Error(e.message));};
     worker.postMessage(scene);
   });
+}
+
+// A short, tapered neck can join facing sides of nearby GO regions.
+// Use only the straight section of each side, clear of the rounded corners.
+export function extensions(regions){
+  const options=[];
+  for(const vertical of [true,false]){
+    const boxes=regions.map(({x,y,w,h,cats},i)=>vertical
+      ? {i,cats,lo:x,hi:x+w,start:y,end:y+h}
+      : {i,cats,lo:y,hi:y+h,start:x,end:x+w});
+    for(const a of boxes)for(const b of boxes){
+      const gap=b.start-a.end;
+      if(gap<1||gap>78||a.cats.length+b.cats.length<3)continue;
+      const lo=Math.max(a.lo+26,b.lo+26),hi=Math.min(a.hi-26,b.hi-26);
+      if(hi-lo<32)continue;
+      const c=(lo+hi)/2;
+      if(boxes.some(o=>o.start<b.start&&o.end>a.end&&o.lo<c+24&&o.hi>c-24))continue;
+      for(const cat of a.cats){
+        if(!b.cats.some(other=>other.id===cat.id))continue;
+        options.push({a,b,vertical,c,gap,cat,r:Math.min(23,(hi-lo)/2)});
+      }
+    }
+  }
+  const paths=[],used=new Set();
+  for(const {a,b,vertical,c,gap,cat,r} of options.sort((x,y)=>x.gap-y.gap)){
+    const keys=[a.i+':'+cat.id,b.i+':'+cat.id,a.i+'-'+b.i];
+    if(keys.some(k=>used.has(k)))continue;
+    keys.forEach(k=>used.add(k));
+    const p=(u,v)=>vertical?[c+u,a.end+v]:[a.end+v,c+u];
+    const m=gap/2;
+    const d=`M${p(-r,-1)} Q${p(-8,0)} ${p(-8,m)} Q${p(-8,gap)} ${p(-r,gap+1)}
+      L${p(r,gap+1)} Q${p(8,gap)} ${p(8,m)} Q${p(8,0)} ${p(r,-1)} Z`;
+    paths.push({d,name:cat.name});
+  }
+  return paths;
 }
