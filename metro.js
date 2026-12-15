@@ -4,7 +4,7 @@ export function arrange(stations, edges) {
   const groups=new Map();
   const degree=new Map(stations.map(s=>[s.id,0]));
   for(const [a,b] of edges) for(const id of [a,b])degree.set(id,degree.get(id)+1);
-  const target=Math.max(380,Math.sqrt(stations.length)*128);
+  const target=Math.max(380,Math.sqrt(stations.length)*165);
   for(const s of stations){
     const key=s.cats.map(c=>c.id).join(',');
     if(!groups.has(key))groups.set(key,[]);
@@ -16,16 +16,18 @@ export function arrange(stations, edges) {
     const pitch=maxR*2+24;
     const perRow=Math.max(1,Math.floor(target/pitch));
     const cols=Math.ceil(group.length/Math.ceil(group.length/perRow));
-    const width=cols*pitch;
+    const cats=group[0].cats;
     group.sort((a,b)=>degree.get(b.id)-degree.get(a.id));
     for(let i=0;i<group.length;i+=cols){
       const members=group.slice(i,i+cols);
 
-      const offset=maxR+14;
-      const height=offset*2;
+      const width=Math.ceil(Math.max(members.length*pitch,...cats.map(c=>c.width+32)));
+      const above=Math.ceil(cats.length/2);
+      const offset=maxR+17+above*16;
+      const height=2*maxR+34+cats.length*16;
       const ids=[];
       members.forEach((s,j)=>j%2?ids.push(s.id):ids.unshift(s.id));
-      lanes.push({width,height,offset,ids,pitch,weight:members.reduce((n,s)=>n+degree.get(s.id),0)});
+      lanes.push({cats,above,maxR,width,height,offset,ids,pitch,weight:members.reduce((n,s)=>n+degree.get(s.id),0)});
     }
   }
   lanes.sort((a,b)=>b.width-a.width||b.weight-a.weight);
@@ -85,19 +87,27 @@ export function arrange(stations, edges) {
     else [items[i],items[j]]=[items[j],items[i]];
   }
   let y=24;
-  const pos=new Map();
+  const pos=new Map(),regions=[],labels=[];
   for(const band of order){
     let x=(width-band.width)/2;
     for(const lane of band.lanes){
       const top=y+(band.height-lane.height)/2;
       const cx=x+lane.width/2;
       const cy=top+lane.offset;
+      // Each lane contains one exact membership set. Split its outline
+      // at the stations, with names on opposite sides for shared genes.
+      const {cats,above,maxR}=lane;
+      regions.push({x:x+2,y:top+2,w:lane.width-4,h:lane.height-4,cy,cats});
+      cats.forEach((c,i)=>{
+        const dy=i<above ? -maxR-19-16*(above-1-i) : maxR+19+16*(i-above);
+        labels.push({x:cx,y:cy+dy,w:c.width+8,h:16,name:c.name});
+      });
       lane.ids.forEach((id,i)=>pos.set(id,[cx+(i-(lane.ids.length-1)/2)*lane.pitch,cy]));
       x+=lane.width+22;
     }
     y+=band.height+28;
   }
-  return {pos,width,height:y-4};
+  return {pos,width,height:y-4,regions,labels};
 }
 
 // Run the path search off the UI thread, cancelling obsolete slider requests.
@@ -112,89 +122,4 @@ export function routeMap(scene){
     worker.onerror=e=>{stop();reject(new Error(e.message));};
     worker.postMessage(scene);
   });
-}
-
-// Figure 5-style halos with a sector for each membership. Aim each sector
-// toward nearby genes in its group so short channels can meet the halo.
-export function districts(stations,pos){
-  const halos=[],channels=[],nodes=[];
-  for(const s of stations){
-    const [x,y]=pos.get(s.id), n=s.cats.length;
-    const r=s.r+11;
-    const node={x,y,r,sectors:new Map()};
-    nodes.push(node);
-    if(n===1){
-      node.sectors.set(s.cats[0].id,()=>true);
-      halos.push({id:s.cats[0].id,x,y,r});
-      continue;
-    }
-    const aim=s.cats.map(({id},k)=>{
-      let u=0,v=k<Math.ceil(n/2)?-1:1;
-      for(const other of stations){
-        if(other===s||!other.cats.some(c=>c.id===id))continue;
-        const [a,b]=pos.get(other.id),dx=a-x,dy=b-y;
-        const weight=135/(dx*dx+dy*dy)/other.cats.length;
-        u+=dx*weight;v+=dy*weight;
-      }
-      return [u,v];
-    });
-    let best=-Infinity,angles;
-    // Give identical two-group neighbours a continuous two-colour lane.
-    const paired=n===2&&stations.some(b=>b!==s&&pos.get(b.id)[1]===y&&
-      b.cats.length===2&&b.cats.every((c,i)=>c.id===s.cats[i].id));
-    if(paired)angles=[-Math.PI/2,Math.PI/2];
-    else for(const dir of [1,-1])for(let t=0;t<8;t++){
-      const trial=s.cats.map((_,k)=>Math.PI*(t/4+dir*2*k/n));
-      const score=trial.reduce((v,a,k)=>v+aim[k][0]*Math.cos(a)+aim[k][1]*Math.sin(a),0);
-      if(score>best){best=score;angles=trial;}
-    }
-    s.cats.forEach(({id},k)=>{
-      const a=angles[k],half=Math.PI/n;
-      const point=t=>[x+r*Math.cos(t),y+r*Math.sin(t)];
-      halos.push({id,d:`M${x},${y} L${point(a-half)} A${r},${r} 0 0 1 ${point(a+half)} Z`});
-      node.sectors.set(id,t=>Math.cos(t-a)>=Math.cos(half-.16));
-    });
-  }
-
-  // Join close neighbours only. Keep the centre of a channel narrow and
-  // leave a white gap wherever a channel would cut through another group.
-  const candidates=[];
-  for(const [i,a] of nodes.entries())for(const b of nodes.slice(i+1)){
-    const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
-    if(len>a.r+b.r+86)continue;
-    if(!dy&&a.sectors.size===2&&b.sectors.size===2&&
-       [...a.sectors.keys()].every(id=>b.sectors.has(id))){
-      candidates.push({a,b,split:[...a.sectors.keys()],len,u:dx/len,v:0});
-      continue;
-    }
-    const t=Math.atan2(dy,dx);
-    for(const [id,faces] of a.sectors){
-      if(!faces(t)||!b.sectors.get(id)?.(t+Math.PI))continue;
-      candidates.push({a,b,id,len,u:dx/len,v:dy/len});
-    }
-  }
-  const joins=[];
-  for(const {a,b,id,split,len,u,v} of candidates.sort((a,b)=>a.len-b.len)){
-    if(nodes.some(c=>{
-      if(c===a||c===b)return false;
-      const dx=c.x-a.x,dy=c.y-a.y,t=dx*u+dy*v;
-      return t>0&&t<len&&Math.abs(dx*v-dy*u)<c.r+12;
-    }))continue;
-    const side=c=>(c.x-a.x)*v-(c.y-a.y)*u;
-    if(joins.some(j=>j.side(a)*j.side(b)<0&&side(j.a)*side(j.b)<0&&
-      a!==j.a&&a!==j.b&&b!==j.a&&b!==j.b))continue;
-    joins.push({a,b,side});
-    const p=(t,w)=>[a.x+t*u-w*v,a.y+t*v+w*u];
-    const l=a.r*.66,h=len-b.r*.66,m=(l+h)/2;
-    const w=Math.min(a.r,b.r)*.65;
-    if(split){
-      split.forEach((group,i)=>{
-        const k=(i?1:-1)*u*w;
-        channels.push({id:group,d:`M${p(l,0)} L${p(l,k)} Q${p(m,0)} ${p(h,k)} L${p(h,0)} Z`});
-      });
-      continue;
-    }
-    channels.push({id,d:`M${p(l,w)} Q${p(m,0)} ${p(h,w)} L${p(h,-w)} Q${p(m,0)} ${p(l,-w)} Z`});
-  }
-  return channels.concat(halos);
 }

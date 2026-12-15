@@ -1,4 +1,4 @@
-import {arrange,routeMap,districts} from './metro.js';
+import {arrange,routeMap} from './metro.js';
 /* app.js — SLeigh prediction browser.
  *
  * The page shows one thing: the ranking.  Everything else (search, filters, the detail pane)
@@ -904,7 +904,7 @@ function renderTablePartners(){
     onchange:()=>{limit=+slider.value;renderTablePartners();$('network-limit').focus({preventScroll:true});}});
   const row=el('div',{class:'toolbar'},el('label',{class:'network-limit'},'Partners',slider,out),
     ...[10,30,100].filter(i=>i<=tableView.rows.length).map(i=>btn(i,()=>{limit=i;renderTablePartners();})),
-    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Regions meet at shared genes. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
+    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Each gene belongs to all the GO groups named inside its outline. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
   box.replaceChildren(row);
   syncURL();
   if(!n){box.append('No partners match the filters.');return;}
@@ -1047,10 +1047,8 @@ function lineSays(cls){return NET_PEN[penOf(cls)].key;}
 function penStroke(pen,x1,y1,x2,y2){
   return sv('line',{x1,y1,x2,y2,stroke:pen.col,'stroke-width':pen.w,'stroke-linecap':'round'});
 }
-const tones=['#4c649e','#b17640','#347f80','#815e99','#a65466','#668144'];
 function categories(g){
-  return D.goGroups(g).map(c=>({...c,color:tones[c.i]||'#758095',id:c.i,
-    width:measure(c.name,11,'bold')+14}));
+  return D.goGroups(g).map(c=>({...c,id:c.i,width:measure(c.name,12,'bold')}));
 }
 async function networkSvg(d,W){
   const nodes=d.hubs.concat(d.partners);
@@ -1060,25 +1058,23 @@ async function networkSvg(d,W){
   for(const e of d.edges)for(const id of [e.a,e.b])strongest.set(id,Math.min(strongest.get(id),penOf(e.cls)));
   const stations=nodes.map(id=>({id,r:rad.get(id),cats:categories(id)}));
   const edges=d.edges.map(e=>[e.a,e.b]);
-  const {pos,width:bw,height:bh}=arrange(stations,edges);
-  const paths=await routeMap({width:bw,height:bh,edges,
+  const {pos,width:bw,height:bh,regions,labels}=arrange(stations,edges);
+  const paths=await routeMap({width:bw,height:bh,edges,labels,
     nodes:stations.map(({id,r})=>({id,r,x:pos.get(id)[0],y:pos.get(id)[1]}))});
   if(!paths)return null;
-  const kids=[],links=[],legend=[];
-  const catList=[...new Map(stations.flatMap(s=>s.cats.map(c=>[c.id,c]))).values()].sort((a,b)=>a.id-b.id);
-  let lx=6,ly=15;
-  for(const c of catList){
-    if(lx>6&&lx+c.width>bw-5){lx=6;ly+=19;}
-    legend.push(sv('rect',{x:lx,y:ly-9,width:10,height:10,rx:2,fill:c.color}),
-      sv('text',{x:lx+14,y:ly,class:'ar',text:c.name}));
-    lx+=c.width+14;
+  const kids=[],links=[];
+  for(const {x,y,w,h,cy,cats} of regions){
+    const t=Math.min(19,w*.2,h*.2);
+    const top=`M${x},${cy} V${y+t} l${t},${-t} h${w-2*t} l${t},${t} V${cy}`;
+    const bottom=`V${y+h-t} l${-t},${t} h${2*t-w} l${-t},${-t} V${cy}`;
+    const shared=cats.length>1;
+    kids.push(sv('path',{d:top+bottom+'Z',fill:'#f5f5f5',stroke:'#111','stroke-width':.95}));
+    if(shared)kids.push(sv('path',{d:`M${x+w},${cy}`+bottom,fill:'#e5e5e5',
+      stroke:'#111','stroke-width':.95}));
   }
-
-  const fills=['#dfe8fa','#f8e6ce','#d7eeea','#ece3f7','#f8dfe4','#e5efd3'];
-  for(const region of districts(stations,pos)){
-    const fill=fills[region.id]||(region.id===6?'#edf0f4':'#fafafa');
-    kids.push(region.d ? sv('path',{d:region.d,fill}) :
-      sv('circle',{cx:region.x,cy:region.y,r:region.r,fill}));
+  for(const {x,y,name} of labels){
+    kids.push(sv('text',{x,y:y+4,'text-anchor':'middle',fill:'#111',
+      style:'font-size:12px;font-weight:700',text:name}));
   }
   d.edges.forEach((e,i)=>{
     const pen=NET_PEN[penOf(e.cls)];
@@ -1140,11 +1136,11 @@ async function networkSvg(d,W){
     kids.push(node);
   }
 
-  const canvas=Math.max(bw,...catList.map(c=>c.width+14));
+  const canvas=bw;
   const k=Math.min(1,W/canvas);
-  return sv('svg', { class: 'net', viewBox: `0 ${-ly-8} ${canvas.toFixed(1)} ${bh+ly+8}`,
-    width: Math.round(canvas * k), height: Math.round((bh+ly+8)*k), role: 'img',
-    'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, sv('g',{transform:`translate(0 ${-ly-7})`},legend),kids);
+  return sv('svg', { class: 'net', viewBox: `0 0 ${canvas.toFixed(1)} ${bh}`,
+    width: Math.round(canvas * k), height: Math.round(bh*k), role: 'img',
+    'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, kids);
 }
 
 /** The key: a sample of each line the drawing actually holds, and how many of them there are. */

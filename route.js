@@ -1,6 +1,6 @@
 // Eight-direction grid search. A cell stores the best arrival direction, a
 // bounded-memory approximation to the figure's direction-indexed search.
-self.onmessage=({data:{nodes,edges,width,height}})=>{
+self.onmessage=({data:{nodes,edges,width,height,labels=[]}})=>{
   const step=edges.length>300?8:edges.length>100?6:4;
   const nx=Math.ceil(width/step)+1,ny=Math.ceil(height/step)+1,n=nx*ny;
   const blocked=new Int32Array(n).fill(-1),used=new Float32Array(n);
@@ -15,6 +15,11 @@ self.onmessage=({data:{nodes,edges,width,height}})=>{
   for(const {id,x,y,r} of nodes){
     at.set(id,Math.round(y/step)*nx+Math.round(x/step));
     obstacle(x,y,r+step*.75+2,id);
+  }
+  // Reserve text rectangles, including clearance for rounded bends.
+  for(const {x,y,w,h} of labels){
+    for(let j=Math.ceil((y-h/2)/step);j<=(y+h/2)/step;j++)
+      for(let i=Math.ceil((x-w/2)/step);i<=(x+w/2)/step;i++)blocked[j*nx+i]=-2;
   }
   const cost=new Float64Array(n),prev=new Int32Array(n),seen=new Int32Array(n);
   const closed=new Int32Array(n),dir=new Uint8Array(n);
