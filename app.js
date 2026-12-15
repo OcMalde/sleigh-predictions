@@ -509,7 +509,7 @@ async function showPair(a, b, knownRank, initial) {
   D.warmPairPath();
   const gen = ++S.gen;
   S.sel={a,b,tab:initial?.tab??0,count:initial?.count??10,
-    options:initial?.options??{two:false,k:5,cap:100,shared:false,size:'local',expand:new Set()}};
+    options:initial?.options??{two:false,k:5,cap:100,shared:false,size:'local',colour:false,hideGO:false,expand:new Set()}};
   if (partnerList.active()) {
     if (partnerList.current() === a || partnerList.current() === b) partnerList.select(a,b);
     else { partnerList.reset(); $('f-ce').disabled = false; measureRows(); }
@@ -884,7 +884,7 @@ function panelBlock(a, b, p, limit) {
 }
 
 let tableView=null, limit=20, revision=0, pendingDraw;
-const config={two:false,k:5,cap:100,shared:false,size:'local',expand:new Set()};
+const config={two:false,k:5,cap:100,shared:false,size:'local',colour:false,hideGO:false,expand:new Set()};
 function tableChanged(view){
   tableView=view;
   // Editing the table while viewing a pair must not cancel its network.
@@ -921,6 +921,20 @@ function drawExplorer(box,view,n,opts,refresh){
     btn('Two hops',()=>change({two:true,expand:new Set()}),opts.two),
     select('Size',{hub:'Hub frequency',local:'Local degree',score:'Score',equal:'Equal'},opts.size,v=>change({size:v})),
     info('Hub frequency counts other genes whose score top 50 contains this gene. Local degree counts visible links. Score uses the query score or the higher score for two queries. A common minimum radius fits the longest gene name.'));
+  let updateTerritories;
+  const colour=el('input',{type:'checkbox',checked:opts.colour,disabled:opts.hideGO});
+  const hide=el('input',{type:'checkbox',checked:opts.hideGO});
+  function displayChanged(){
+    opts.colour=colour.checked;
+    opts.hideGO=hide.checked;
+    colour.disabled=opts.hideGO;
+    updateTerritories?.();
+    syncURL();
+  }
+  colour.addEventListener('change',displayChanged);
+  hide.addEventListener('change',displayChanged);
+  controls.append(el('label',null,colour,' Colour territories'),
+    el('label',null,hide,' Hide territories'));
   box.append(controls);
   if(opts.two||opts.expand.size){
     box.append(el('div',{class:'toolbar'},
@@ -954,8 +968,11 @@ function drawExplorer(box,view,n,opts,refresh){
             opts.shared=false;refresh();
           }):'',btn('×',()=>menu.hidden=true));
       };
-      const svg=await networkSvg(d,Math.max(320,box.clientWidth));
-      if(!svg||ticket!==revision||!box.isConnected)return;
+      const drawing=await networkSvg(d,Math.max(320,box.clientWidth));
+      if(!drawing||ticket!==revision||!box.isConnected)return;
+      const {svg}=drawing;
+      updateTerritories=drawing.updateTerritories;
+      updateTerritories();
       const frame=networkViewport(svg);
       const prefix=d.hubs.map(D.sym).join('-')+'-network';
       frame.prepend(menu);
@@ -1048,6 +1065,8 @@ function lineSays(cls){return NET_PEN[penOf(cls)].key;}
 function penStroke(pen,x1,y1,x2,y2){
   return sv('line',{x1,y1,x2,y2,stroke:pen.col,'stroke-width':pen.w,'stroke-linecap':'round'});
 }
+// Stable across filter changes and between the gene and pair views.
+const goColours=['#c9ddf6','#ffe0b6','#bce9dd','#e2d4f7','#facbd6','#dce9b4','#d8dfe8'];
 function categories(g){
   return D.goGroups(g).map(c=>({...c,id:c.i,width:measure(c.name,15,'bold')}));
 }
@@ -1079,9 +1098,12 @@ async function networkSvg(d,W){
     kids.push(layer);
   }
   kids.push(gutters);
+  const background=sv('g',{class:'go-background'},kids.splice(0));
   function trace(ids,term=null){
     for(const [id,layer] of layers){
-      layer.setAttribute('color',ids==null?'#ededed':ids.includes(id)?'#d1d6e0':'#f8f8f8');
+      const base=d.config.colour?(goColours[id]??'#eeeeee'):'#ededed';
+      const highlight=d.config.colour?base:'#d1d6e0';
+      layer.setAttribute('color',ids==null?base:ids.includes(id)?highlight:'#f8f8f8');
     }
     for(const [g,node] of symbols){
       node.style.opacity=term==null||D.goGroups(g).some(c=>c.i===term)?'1':'.19';
@@ -1093,7 +1115,7 @@ async function networkSvg(d,W){
       class:'go-name',style:'font-size:15px;font-weight:700;cursor:default',text:name});
     for(const event of ['pointerenter','focus'])label.addEventListener(event,()=>trace([id],id));
     for(const event of ['pointerleave','blur'])label.addEventListener(event,()=>trace(null));
-    kids.push(label);
+    background.append(label);
   }
   d.edges.forEach((e,i)=>{
     const pen=NET_PEN[penOf(e.cls)];
@@ -1159,9 +1181,16 @@ async function networkSvg(d,W){
 
   const canvas=bw;
   const k=Math.min(1,W/canvas);
-  return sv('svg', { class: 'net', viewBox: `0 0 ${canvas.toFixed(1)} ${bh}`,
+  const svg=sv('svg', { class: 'net', viewBox: `0 0 ${canvas.toFixed(1)} ${bh}`,
     width: Math.round(canvas * k), height: Math.round(bh*k), role: 'img',
     'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, kids);
+  function updateTerritories(){
+    // Detaching also excludes hidden geometry from downloaded SVGs.
+    if(d.config.hideGO)background.remove();
+    else if(!background.parentNode)svg.prepend(background);
+    trace(null);
+  }
+  return {svg,updateTerritories};
 }
 
 /** The key: a sample of each line the drawing actually holds, and how many of them there are. */
@@ -1336,12 +1365,12 @@ function setHash(h) { S.lastHash = h; if (location.hash !== h) history.replaceSt
 
 function writeConfig(p,prefix,opts){
   for(const k of ['k','cap','size'])p.set(prefix+k,opts[k]);
-  for(const k of ['two','shared'])if(opts[k])p.set(prefix+k,1);
+  for(const k of ['two','shared','colour','hideGO'])if(opts[k])p.set(prefix+k,1);
   if(opts.expand.size)p.set(prefix+'expand',[...opts.expand].map(D.sym).join(','));
 }
 function readConfig(p,prefix){
   const get=k=>p.get(prefix+k);
-  return {two:get('two')==='1',shared:get('shared')==='1',k:clamp(parseInt(get('k'))||5,1,10),
+  return {colour:get('colour')==='1',hideGO:get('hideGO')==='1',two:get('two')==='1',shared:get('shared')==='1',k:clamp(parseInt(get('k'))||5,1,10),
     cap:[50,100,150,200].includes(+get('cap'))?+get('cap'):100,
     size:['hub','local','equal','score'].includes(get('size'))?get('size'):'local',
     expand:new Set((get('expand')||'').split(',').map(s=>D.M.bySymbol.get(s.toUpperCase())).filter(Number.isInteger))};
