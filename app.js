@@ -1075,9 +1075,10 @@ async function networkSvg(d,W){
   }
 
   const fills=['#dfe8fa','#f8e6ce','#d7eeea','#ece3f7','#f8dfe4','#e5efd3'];
-  for(const region of districts(stations,pos,bw,bh)){
+  for(const region of districts(stations,pos)){
     const fill=fills[region.id]||(region.id===6?'#edf0f4':'#fafafa');
-    kids.push(sv('polygon',{points:region.points,fill,stroke:fill,'stroke-width':.85}));
+    kids.push(region.d ? sv('path',{d:region.d,fill}) :
+      sv('circle',{cx:region.x,cy:region.y,r:region.r,fill}));
   }
   d.edges.forEach((e,i)=>{
     const pen=NET_PEN[penOf(e.cls)];
