@@ -75,7 +75,7 @@ export async function buildNetwork(view, limit, config) {
   const value=id=>({hub:Math.log1p(freq(id)),local:Math.sqrt(degree.get(id)),score:hubs.includes(id)?0:scores.get(id)??0,equal:0}[config.size]);
   const max=Math.max(...nodes.map(value))||1;
   return {hubs,partners,table,edges,secondary,omitted,degree,freq,config,
-    radius:id=>16*value(id)/max,
+    radius:id=>(config.size==='local'?23:16)*value(id)/max,
     hubRank:new Map([...table].map(([id,r])=>[id,r.rank]))};
 }
 export function describe(r){

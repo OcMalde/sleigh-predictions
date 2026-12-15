@@ -1,3 +1,4 @@
+import {arrange,routeMap,districts} from './metro.js';
 /* app.js — SLeigh prediction browser.
  *
  * The page shows one thing: the ranking.  Everything else (search, filters, the detail pane)
@@ -508,7 +509,7 @@ async function showPair(a, b, knownRank, initial) {
   D.warmPairPath();
   const gen = ++S.gen;
   S.sel={a,b,tab:initial?.tab??0,count:initial?.count??10,
-    options:initial?.options??{two:false,k:5,cap:100,shared:false,size:'hub',expand:new Set()}};
+    options:initial?.options??{two:false,k:5,cap:100,shared:false,size:'local',expand:new Set()}};
   if (partnerList.active()) {
     if (partnerList.current() === a || partnerList.current() === b) partnerList.select(a,b);
     else { partnerList.reset(); $('f-ce').disabled = false; measureRows(); }
@@ -883,7 +884,7 @@ function panelBlock(a, b, p, limit) {
 }
 
 let tableView=null, limit=20, revision=0, pendingDraw;
-const config={two:false,k:5,cap:100,shared:false,size:'hub',expand:new Set()};
+const config={two:false,k:5,cap:100,shared:false,size:'local',expand:new Set()};
 function tableChanged(view){
   tableView=view;
   // Editing the table while viewing a pair must not cancel its network.
@@ -903,7 +904,7 @@ function renderTablePartners(){
     onchange:()=>{limit=+slider.value;renderTablePartners();$('network-limit').focus({preventScroll:true});}});
   const row=el('div',{class:'toolbar'},el('label',{class:'network-limit'},'Partners',slider,out),
     ...[10,30,100].filter(i=>i<=tableView.rows.length).map(i=>btn(i,()=>{limit=i;renderTablePartners();})),
-    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Grey regions group genes by biological process.'));
+    info('First rows in the current table. Additional solid links indicate reciprocal top-ten partners by score. Regions meet at shared genes. Green outlines mark genes with a displayed SL label. Hover or focus a gene to trace its links.'));
   box.replaceChildren(row);
   syncURL();
   if(!n){box.append('No partners match the filters.');return;}
@@ -935,12 +936,17 @@ function drawExplorer(box,view,n,opts,refresh){
       const d=await buildNetwork(view,n,opts);
       if(ticket!==revision||!box.isConnected)return;
       const menu=el('div',{class:'actions',hidden:true});
+      d.inspectHub=id=>{
+        menu.hidden=false;
+        menu.replaceChildren(el('strong',null,D.sym(id)),D.goGroups(id).map(c=>c.name).join(' + '),
+          d.freq(id)+' top-50 lists · '+d.degree.get(id)+' links',btn('×',()=>menu.hidden=true));
+      };
       d.inspect=id=>{
         const secondary=d.secondary.has(id);
         const parent=d.edges.find(e=>e.b===id)?.a??view.g;
         const expanded=opts.expand.has(id);
         menu.hidden=false;
-        menu.replaceChildren(el('strong',null,D.sym(id)),d.freq(id)+' top-50 lists · '+d.degree.get(id)+' links',
+        menu.replaceChildren(el('strong',null,D.sym(id)),D.goGroups(id).map(c=>c.name).join(' + '),d.freq(id)+' top-50 lists · '+d.degree.get(id)+' links',
           btn('Pair with '+D.sym(parent),()=>showPair(parent,id).catch(reportError)),
           btn('Re-centre',()=>showGene(id).catch(reportError)),
           !secondary&&!opts.two?btn(expanded?'Collapse':'Expand gene',()=>{
@@ -948,13 +954,14 @@ function drawExplorer(box,view,n,opts,refresh){
             opts.shared=false;refresh();
           }):'',btn('×',()=>menu.hidden=true));
       };
-      const svg=networkSvg(d,Math.max(320,box.clientWidth));
+      const svg=await networkSvg(d,Math.max(320,box.clientWidth));
+      if(!svg||ticket!==revision||!box.isConnected)return;
       const frame=networkViewport(svg);
       const prefix=d.hubs.map(D.sym).join('-')+'-network';
       frame.prepend(menu);
       frame.querySelector('.net-zoom').append(btn('SVG',()=>figure(prefix,svg)),
-        btn('Edges CSV',()=>csv(prefix,[['source','target','type','label','detail','source_top50_count','target_top50_count'],
-          ...d.edges.map(e=>[D.sym(e.a),D.sym(e.b),e.kind,lineSays(e.cls),e.tip,d.freq(e.a),d.freq(e.b)])])));
+        btn('Edges CSV',()=>csv(prefix,[['source','target','type','label','detail','source_top50_count','target_top50_count','source_GO','target_GO'],
+          ...d.edges.map(e=>[D.sym(e.a),D.sym(e.b),e.kind,lineSays(e.cls),e.tip,d.freq(e.a),d.freq(e.b),...[e.a,e.b].map(g=>D.goGroups(g).map(c=>c.name).join(' | '))])])));
       const extra=opts.two||opts.expand.size?' · '+d.secondary.size+' new genes'+(d.omitted?' ('+d.omitted+' omitted)':'')+' · dashed = second hop by score':'';
       status.replaceWith(el('div',{class:'dim'},(view.order||'Score ↓')+extra),frame,networkKey(d));
     }catch(error){
@@ -1007,51 +1014,9 @@ function networkViewport(svg) {
   return frame;
 }
 
-/** Andrew's monotone chain, then one polygon whose equal-coloured stroke dilates and rounds it. */
-function hull(points) {
-  const p = points.slice().sort((u, v) => u[0] - v[0] || u[1] - v[1]);
-  if (p.length < 3) return p;
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lower = [];
-  for (const q of p) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
-    lower.push(q);
-  }
-  const upper = [];
-  for (let i = p.length - 1; i >= 0; i--) {
-    const q = p[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
-    upper.push(q);
-  }
-  lower.pop(); upper.pop();
-  return lower.concat(upper);
-}
-
-/* --------------------------------------------------------------------------------- the drawing
- * Drawn the way the top-predictions network of the paper is drawn, so that a reader who has seen
- * one recognises the other: every gene once, as a WHITE circle fitted to its own italic name, the
- * name inside it; the genes of a GO category on a soft grey area with the category's name in bold
- * on top of it; straight lines between circle centres, clipped at the circles.
- *
- * The published figure places all that with 70,000 annealing steps over 16 seeds and a set of hard
- * constraints.  That does not belong in a click handler, so the positions here come from a small
- * deterministic force layout instead: springs on the drawn pairs, a pull to the centroid of the
- * gene's own category, repulsion everywhere, and a hard separation that is wider between two
- * categories than inside one (which is what keeps the grey areas apart).  No random numbers --
- * the seed positions are a golden-angle spiral per category -- so a gene's drawing is the same on
- * every visit.
- */
 const NET_FS = 9.5;          // gene name, px, italic
 const NET_CAP = 6.9;         // cap height of the name at NET_FS
 const NET_INK_PAD = 3.6;     // white between the name and the inner edge of the outline
-const AREA_FS = 11;          // category name, bold
-const AREA_HALO = 9;         // grey around the circles and the category name
-const AREA_PAD = 5;          // category name box -> the highest circle of its area
-const GENE_GAP = 8;          // between two circles of one category
-const PAIR_GAP = 17;         // spring target between the two circles of a drawn pair
-const CAT_GAP = 24;          // between circles of different categories
-const CAT_SEP = 26;          // white between two grey areas (enforced on the areas, not the circles)
-
 /* Text has to be measured before anything can be placed, and getBBox needs the element in the
  * document.  A canvas measures the same glyphs at the same size without one. */
 let _mctx = null, _mfam = '';
@@ -1073,7 +1038,7 @@ function netRadius(sym) {
 
 const NET_PEN=[
   {col:'var(--green)',w:1.55,cw:1.6,key:'SL'},
-  {col:'var(--accent)',w:1.3,cw:1.5,key:'Unlabelled'},
+  {col:'#000000',w:1.2,cw:1.5,key:'Unlabelled'},
   {col:'var(--grey)',w:1.15,cw:1.25,key:'Non-SL'}
 ];
 const KEY_ORDER=[1,0,2];
@@ -1082,310 +1047,85 @@ function lineSays(cls){return NET_PEN[penOf(cls)].key;}
 function penStroke(pen,x1,y1,x2,y2){
   return sv('line',{x1,y1,x2,y2,stroke:pen.col,'stroke-width':pen.w,'stroke-linecap':'round'});
 }
-/**
- * Positions, deterministic, radii fixed.  Four things act at once:
- *   * a spring on each drawn pair INSIDE a category, pulling its two genes to a readable gap;
- *   * a pull of every gene to the centroid of its own category, strong, so an area stays a blob;
- *   * a pull between two CATEGORIES for every line that runs between them -- on the categories as
- *     wholes, never on the two genes, or one gene with a far partner drags its whole area across
- *     the drawing and leaves a sliver of grey behind it (it did);
- *   * hard separation, between two circles and, treating each category as one disc that has to
- *     hold its genes AND its name, between two areas.
- * Everything cools to zero, and the last pass separates only, so no circle ends up under another.
- */
-function netLayout(nodes, rad, catOf, groups, edges, labHalf) {
-  const N = nodes.length;
-  const ix = new Map(nodes.map((g, i) => [g, i]));
-  const X = new Float64Array(N), Y = new Float64Array(N);
-  const R = nodes.map((g) => rad.get(g));
-  const C = nodes.map((g) => catOf.get(g));
-  const gk = [...groups.keys()];
-  const gi = new Map(gk.map((k, i) => [k, i]));
-  const member = gk.map((k) => groups.get(k).map((g) => ix.get(g)));
-  const labR = gk.map((k) => labHalf.get(k) || 0);
-
-  // seed: the categories on a ring, their members on a golden-angle spiral inside it
-  const ring = gk.length < 2 ? 0 : 46 + 26 * Math.sqrt(N);
-  gk.forEach((k, j) => {
-    const a = -Math.PI / 2 + (2 * Math.PI * j) / gk.length;
-    const ms = groups.get(k);
-    const gx = ring * Math.cos(a), gy = ring * Math.sin(a);
-    const spread = 14 + 14 * Math.sqrt(ms.length);
-    ms.forEach((g, i) => {
-      const t = i * 2.39996323;
-      const rr = spread * Math.sqrt((i + 0.6) / ms.length);
-      X[ix.get(g)] = gx + rr * Math.cos(t);
-      Y[ix.get(g)] = gy + rr * Math.sin(t);
-    });
-  });
-
-  const inLinks = [], between = new Map();
-  for (const e of edges) {
-    const i = ix.get(e.a), j = ix.get(e.b);
-    if (i === undefined || j === undefined) continue;
-    if (C[i] === C[j]) { inLinks.push([i, j]); continue; }
-    const u = gi.get(C[i]), v = gi.get(C[j]);
-    const k = u < v ? u * 1000 + v : v * 1000 + u;
-    between.set(k, (between.get(k) || 0) + 1);
-  }
-  const pull = [...between].map(([k, w]) => [Math.floor(k / 1000), k % 1000, Math.min(6, w)]);
-
-  /** Every category as one disc: centre, and the radius that holds its genes and its own name. */
-  const discs = () => member.map((ms, mi) => {
-    let sx = 0, sy = 0;
-    for (const i of ms) { sx += X[i]; sy += Y[i]; }
-    sx /= ms.length; sy /= ms.length;
-    let rr = 0;
-    for (const i of ms) rr = Math.max(rr, Math.hypot(X[i] - sx, Y[i] - sy) + R[i]);
-    return [sx, sy, Math.max(rr, labR[mi]) + AREA_HALO + AREA_FS];
-  });
-  const shift = (mi, dx, dy) => { for (const i of member[mi]) { X[i] += dx; Y[i] += dy; } };
-
-  const IT = 560;
-  for (let it = 0; it <= IT; it++) {
-    const a = it < IT ? 1 - it / IT : 0;              // the last pass separates only
-    if (a > 0) {
-      for (const [i, j] of inLinks) {
-        const dx = X[j] - X[i], dy = Y[j] - Y[i];
-        const L = Math.hypot(dx, dy) || 0.01;
-        const f = 0.08 * a * (L - (R[i] + R[j] + PAIR_GAP)) / L;
-        X[i] += dx * f; Y[i] += dy * f; X[j] -= dx * f; Y[j] -= dy * f;
-      }
-      const c0 = discs();
-      for (let mi = 0; mi < member.length; mi++) {
-        const [sx, sy] = c0[mi];
-        for (const i of member[mi]) { X[i] += (sx - X[i]) * 0.11 * a; Y[i] += (sy - Y[i]) * 0.11 * a; }
-      }
-      for (const [u, v, w] of pull) {
-        const dx = c0[v][0] - c0[u][0], dy = c0[v][1] - c0[u][1];
-        const L = Math.hypot(dx, dy) || 0.01;
-        const want = c0[u][2] + c0[v][2] + CAT_SEP;
-        if (L > want) {
-          const f = 0.013 * a * w * (L - want) / L;
-          shift(u, dx * f, dy * f); shift(v, -dx * f, -dy * f);
-        }
-      }
-    }
-    for (let i = 0; i < N; i++) {
-      for (let j = i + 1; j < N; j++) {
-        let dx = X[j] - X[i], dy = Y[j] - Y[i];
-        let L = Math.hypot(dx, dy);
-        if (L < 1e-6) { dx = (i % 2 ? 1 : -1) * 0.8; dy = ((i + j) % 2 ? 1 : -1) * 0.8; L = 1.13; }
-        const want = R[i] + R[j] + (C[i] === C[j] ? GENE_GAP : CAT_GAP);
-        if (L < want) {
-          const p = (want - L) / L / 2;
-          X[i] -= dx * p; Y[i] -= dy * p; X[j] += dx * p; Y[j] += dy * p;
-        } else if (a > 0 && C[i] === C[j] && L < want + 150) {
-          const f = 22 * a / (L * L);                 // spread one category's own genes
-          X[i] -= dx * f; Y[i] -= dy * f; X[j] += dx * f; Y[j] += dy * f;
-        }
-      }
-    }
-    for (let p = 0; p < 2; p++) {
-      const c = discs();
-      for (let u = 0; u < c.length; u++) {
-        for (let v = u + 1; v < c.length; v++) {
-          let dx = c[v][0] - c[u][0], dy = c[v][1] - c[u][1];
-          let L = Math.hypot(dx, dy);
-          if (L < 1e-6) { dx = 1; dy = 0.31; L = 1.047; }
-          const want = c[u][2] + c[v][2] + CAT_SEP;
-          if (L < want) {
-            const sh = (want - L) / L / 2;
-            shift(u, -dx * sh, -dy * sh); shift(v, dx * sh, dy * sh);
-          }
-        }
-      }
-    }
-  }
-  const pos = new Map();
-  nodes.forEach((g, i) => pos.set(g, [X[i], Y[i]]));
-  return pos;
+const tones=['#4c649e','#b17640','#347f80','#815e99','#a65466','#668144'];
+function categories(g){
+  return D.goGroups(g).map(c=>({...c,color:tones[c.i]||'#758095',id:c.i,
+    width:measure(c.name,11,'bold')+14}));
 }
-
-
-function rectsHit(a, b, pad) {
-  return a.x0 - pad < b.x1 && b.x0 - pad < a.x1 && a.y0 - pad < b.y1 && b.y0 - pad < a.y1;
-}
-
-function networkSvg(d, W) {
-  const nodes = d.hubs.concat(d.partners);
+async function networkSvg(d,W){
+  const nodes=d.hubs.concat(d.partners);
   const baseRadius=Math.max(...nodes.map(g=>netRadius(D.sym(g))));
   const rad=new Map(nodes.map(g=>[g,baseRadius+d.radius(g)]));
-
-  // the outline of a gene is the strongest class among the lines that touch it
-  const strongest = new Map(nodes.map((g) => [g, NET_PEN.length - 1]));
-  for (const e of d.edges) {
-    const p = penOf(e.cls);
-    for (const g of [e.a, e.b]) if (p < strongest.get(g)) strongest.set(g, p);
+  const strongest=new Map(nodes.map(g=>[g,NET_PEN.length-1]));
+  for(const e of d.edges)for(const id of [e.a,e.b])strongest.set(id,Math.min(strongest.get(id),penOf(e.cls)));
+  const stations=nodes.map(id=>({id,r:rad.get(id),cats:categories(id)}));
+  const edges=d.edges.map(e=>[e.a,e.b]);
+  const {pos,width:bw,height:bh}=arrange(stations,edges);
+  const paths=await routeMap({width:bw,height:bh,edges,
+    nodes:stations.map(({id,r})=>({id,r,x:pos.get(id)[0],y:pos.get(id)[1]}))});
+  if(!paths)return null;
+  const kids=[],links=[],legend=[];
+  const catList=[...new Map(stations.flatMap(s=>s.cats.map(c=>[c.id,c]))).values()].sort((a,b)=>a.id-b.id);
+  let lx=6,ly=15;
+  for(const c of catList){
+    if(lx>6&&lx+c.width>bw-5){lx=6;ly+=19;}
+    legend.push(sv('rect',{x:lx,y:ly-9,width:10,height:10,rx:2,fill:c.color}),
+      sv('text',{x:lx+14,y:ly,class:'ar',text:c.name}));
+    lx+=c.width+14;
   }
 
-  const catOf = new Map(), groups = new Map();
-  for (const g of nodes) {
-    const c = D.goCat(g);
-    const k = c ? c.i : -2;
-    catOf.set(g, k);
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(g);
+  const fills=['#dfe8fa','#f8e6ce','#d7eeea','#ece3f7','#f8dfe4','#e5efd3'];
+  for(const region of districts(stations,pos,bw,bh)){
+    const fill=fills[region.id]||(region.id===6?'#edf0f4':'#fafafa');
+    kids.push(sv('polygon',{points:region.points,fill,stroke:fill,'stroke-width':.85}));
   }
-  // biggest category first, and a stable order inside it, so the seed never depends on insertion
-  const order = [...groups.entries()].sort((u, v) => v[1].length - u[1].length || u[0] - v[0]);
-  const G = new Map(order.map(([k, ms]) => [k, ms.slice().sort(
-    (u, v) => (d.hubRank.get(u) || 0) - (d.hubRank.get(v) || 0) || D.sym(u).localeCompare(D.sym(v)))]));
-
-  // the category names are measured before the layout: an area has to hold its own name, and a
-  // name is routinely wider than the genes under it ("Cell cycle & signaling" over two circles)
-  const areaName = new Map([...G.keys()].map((k) =>
-    [k, k === -2 ? 'not annotated' : ((D.goCat(G.get(k)[0]) || {}).name || 'category')]));
-  const labHalf = new Map([...areaName].map(([k, nm]) => [k, measure(nm, AREA_FS, 'bold', 'normal') / 2]));
-
-  const pos = netLayout(nodes, rad, catOf, G, d.edges, labHalf);
-
-  // ----- the areas and their names, placed in the layout's own coordinates
-  const areas = [];
-  for (const [k, ms] of G) {
-    let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity, sx = 0;
-    const pts = [], discs = [];
-    for (const g of ms) {
-      const [x, y] = pos.get(g), rr = rad.get(g) + AREA_HALO;
-      sx += x;
-      minx = Math.min(minx, x - rr); maxx = Math.max(maxx, x + rr);
-      miny = Math.min(miny, y - rr); maxy = Math.max(maxy, y + rr);
-      discs.push({ x0: x - rr, x1: x + rr, y0: y - rr, y1: y + rr });
-      for (let i = 0; i < 16; i++) {
-        const t = (2 * Math.PI * i) / 16;
-        pts.push([x + rr * Math.cos(t), y + rr * Math.sin(t)]);
-      }
+  d.edges.forEach((e,i)=>{
+    const pen=NET_PEN[penOf(e.cls)];
+    const path=sv('path',{d:paths[i],fill:'none',stroke:pen.col,
+      'stroke-linecap':'round','stroke-linejoin':'round',
+      'stroke-dasharray':e.kind==='Second hop'?'5 4':null,'stroke-width':pen.w});
+    const group=sv('g',{class:'route'},
+      sv('title',{text:D.sym(e.a)+' — '+D.sym(e.b)+' · '+e.tip+' · '+lineSays(e.cls)}),
+      sv('path',{d:paths[i],stroke:'white',fill:'none','stroke-width':pen.w+2,'stroke-opacity':.92}),path);
+    links.push(group);
+    kids.push(group);
+  });
+  function focusGene(id){
+    links.forEach((group,i)=>{
+      const active=edges[i].includes(id);
+      group.style.opacity=id==null||active?'1':'.1';
+      if(active)group.parentNode.insertBefore(group,group.parentNode.querySelector('.nd'));
+    });
+    if(id==null){
+      const first=links[0]?.parentNode.querySelector('.nd');
+      if(first)for(const group of links)first.parentNode.insertBefore(group,first);
     }
-    const tw = labHalf.get(k) * 2;
-    // keep the name over its own genes, unless it is wider than they are: then centre it
-    const mx = sx / ms.length;
-    const cx = tw >= maxx - minx ? mx : clamp(mx, minx + tw / 2, maxx - tw / 2);
-    areas.push({ k, name: areaName.get(k), ms, pts, discs, tw, cx, minx, maxx, miny, maxy });
   }
-  const labBox = (A, base) => ({ x0: A.cx - A.tw / 2, x1: A.cx + A.tw / 2,
-                                 y0: base - AREA_FS * 0.76, y1: base + 2 });
-  /* The figure puts a category's name on top of its area, and arranges the areas so that there is
-   * room for it.  Here the areas are placed first, so for an area that sits under another one the
-   * top is taken and the name would land on a neighbour's grey.  Each name therefore goes on
-   * whichever of the two sides of its own area is freer, and only then is nudged clear. */
-  const crowding = (A, box) => {
-    let c = 0;
-    for (const B of areas) {
-      if (B === A) continue;
-      for (const r of B.discs) {
-        const w = Math.min(box.x1, r.x1) - Math.max(box.x0, r.x0);
-        const h = Math.min(box.y1, r.y1) - Math.max(box.y0, r.y0);
-        if (w > 0 && h > 0) c += w * h;
-      }
-    }
-    return c;
-  };
-  for (const A of areas) {
-    const up = A.miny - AREA_PAD, down = A.maxy + AREA_PAD + AREA_FS * 0.76;
-    const cu = crowding(A, labBox(A, up)), cd = crowding(A, labBox(A, down));
-    A.up = cu <= cd;                                   // ties go to the top, as the figure does
-    A.base = A.up ? up : down;
-    A.box = labBox(A, A.base);
-  }
-  // then clear of another area's genes, and of another name, in that same direction
-  for (let pass = 0; pass < 8; pass++) {
-    let moved = false;
-    for (const A of areas) {
-      const dir = A.up ? -1 : 1;
-      let step = 0;
-      for (const B of areas) {
-        if (B === A) continue;
-        for (const r of B.discs) {
-          if (rectsHit(A.box, r, 2)) {
-            step = Math.max(step, A.up ? A.box.y1 - r.y0 + 4 : r.y1 - A.box.y0 + 4);
-          }
-        }
-        if (rectsHit(A.box, B.box, 3)) {
-          step = Math.max(step, A.up ? A.box.y1 - B.box.y0 + 4 : B.box.y1 - A.box.y0 + 4);
-        }
-      }
-      if (step > 0.5) {
-        A.base += dir * step; A.box.y0 += dir * step; A.box.y1 += dir * step; moved = true;
-      }
-    }
-    if (!moved) break;
-  }
-  for (const A of areas) {
-    const p = 4;
-    A.pts.push([A.box.x0 - p, A.box.y0 - p], [A.box.x1 + p, A.box.y0 - p],
-               [A.box.x1 + p, A.box.y1 + p], [A.box.x0 - p, A.box.y1 + p]);
-    A.hull = hull(A.pts);
-  }
-
-  // ----- the box: the drawing keeps its own scale, the viewBox follows it
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const A of areas) for (const [x, y] of A.hull) {
-    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-  }
-  const M = 8;
-  x0 -= M; y0 -= M; x1 += M; y1 += M;
-  const bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
-
-  const kids = [];
-
-  // 1. the grey areas, under everything
-  for (const A of areas) {
-    const common = { fill: 'var(--area)', stroke: 'var(--area)', 'stroke-width': 7,
-                     'stroke-linejoin': 'round', 'paint-order': 'stroke' };
-    kids.push(A.hull.length >= 3
-      ? sv('polygon', { points: A.hull.map((q) => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' '), ...common },
-          sv('title', { text: A.name }))
-      : sv('circle', { cx: pos.get(A.ms[0])[0], cy: pos.get(A.ms[0])[1],
-                       r: rad.get(A.ms[0]) + AREA_HALO, ...common }, sv('title', { text: A.name })));
-  }
-  // 2. the lines, the commonest class of THIS drawing first, so whatever is rare in it ends up on
-  //    top: in a screened gene's neighbourhood that is the untested pair, in an unscreened one the
-  //    opposite, and a fixed order would bury one of the two
-  const freq = NET_PEN.map(() => 0);
-  for (const e of d.edges) freq[penOf(e.cls)]++;
-  for (const e of d.edges.slice().sort((u, v) => freq[penOf(v.cls)] - freq[penOf(u.cls)])) {
-    const p1 = pos.get(e.a), p2 = pos.get(e.b);
-    if (!p1 || !p2) continue;
-    const pen = NET_PEN[penOf(e.cls)];
-    const dx = p2[0] - p1[0], dy = p2[1] - p1[1], len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len, uy = dy / len;
-    const r1 = rad.get(e.a) + 1, r2 = rad.get(e.b) + 1;
-    if (len <= r1 + r2 + 2) continue;
-  kids.push(sv('g', e.kind==='Second hop'?{'stroke-dasharray':'4 4'}:null,
-      penStroke(pen, p1[0] + ux * r1, p1[1] + uy * r1, p2[0] - ux * r2, p2[1] - uy * r2, ux, uy),
-      sv('title', {
-        text: `${D.sym(e.a)} — ${D.sym(e.b)}`
-          + (e.tip ? ' · ' + e.tip : e.rank ? ` · non-CE rank ${INT.format(e.rank)}` : '') + ' · ' + lineSays(e.cls),
-      })));
-  }
-
-  // 3. the category names, over the lines: the published figure forbids an edge from crossing one
-  //    outright, which a search of 70,000 steps can do and a click handler cannot, so the name
-  //    carries a halo of its own grey instead and the lines stop at it
-  for (const A of areas) {
-    kids.push(sv('text', { x: A.cx, y: A.base, 'text-anchor': 'middle', class: 'ar', text: A.name }));
-  }
-
   // Draw genes above the links.
   for (const g of nodes) {
     const [x, y] = pos.get(g);
     const isHub = d.hubs.includes(g);
-    const pen = NET_PEN[strongest.get(g)];
+    const knownSL=strongest.get(g)===0;
     const rr = rad.get(g);
-    const cat = D.goCat(g);
+    // Fit each italic symbol inside its own station, including the bold query.
+    const glyphs=measure(D.sym(g),100,isHub?'bold':'normal','italic');
+    const font=Math.min(rr*.67, (rr-3)*200/Math.hypot(glyphs+9,78));
+    const membership=D.goGroups(g).map(c=>c.name).join(' + ');
 
     const description=(d.table.has(g)?describe(d.table.get(g)):isHub?'Query':'Second hop')+
       ' · '+d.freq(g)+' top-50 lists · '+d.degree.get(g)+' links';
-    const node = sv('g', { class: 'nd' + (isHub ? ' hub' : ''), tabindex: isHub ? null : '0',
-      role: isHub ? null : 'button',
-      'aria-label': isHub ? null
-        : `Explore ${D.sym(g)}${description ? ', ' + description : ''}` },
+    const node = sv('g', { class: 'nd' + (isHub ? ' hub' : ''), tabindex:'0',
+      role:'button',
+      'aria-label': `Explore ${D.sym(g)} · ${membership}${description ? ', ' + description : ''}` },
       sv('circle',{cx:x,cy:y,r:rr,fill:isHub?'var(--accent)':d.secondary.has(g)?'var(--shade)':'var(--paper)',
-        stroke:isHub?'var(--accent)':pen.col,'stroke-width':isHub?2.2:pen.cw}),
-      sv('text', { x, y: y + NET_CAP / 2, 'text-anchor': 'middle', class: 'gn', text: D.sym(g) }),
-      sv('title', { text: `${D.sym(g)}${cat ? ' · ' + cat.name : ''}`
+        stroke:knownSL?'var(--green)':'#000000','stroke-width':knownSL?2.6:1.35}),
+      sv('text', { x, y:y+font*.35,style:`font-size:${font}px`, 'text-anchor':'middle',class:'gn', text: D.sym(g) }),
+      sv('title', { text: `${D.sym(g)} · ${membership}`
         +' · '+description }));
-    if (!isHub) {
+    if(isHub){
+      node.addEventListener('click',()=>d.inspectHub(g));
+      node.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();d.inspectHub(g);}});
+    }else{
       const open = () => {
         d.inspect(g);
       };
@@ -1394,16 +1134,16 @@ function networkSvg(d, W) {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
       });
     }
+    for(const event of ['pointerenter','focus'])node.addEventListener(event,()=>focusGene(g));
+    for(const event of ['pointerleave','blur'])node.addEventListener(event,()=>focusGene(null));
     kids.push(node);
   }
 
-  // The drawing keeps its own scale: the circles are fitted to 9.5 px names and blowing a small
-  // network up to the full pane would blow the names up with it.  Only a drawing wider than the
-  // pane is scaled, and then only down.
-  const k = Math.min(1, W / bw);
-  return sv('svg', { class: 'net', viewBox: `${x0.toFixed(1)} ${y0.toFixed(1)} ${bw.toFixed(1)} ${bh.toFixed(1)}`,
-    width: Math.round(bw * k), height: Math.round(bh * k), role: 'img',
-    'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, kids);
+  const canvas=Math.max(bw,...catList.map(c=>c.width+14));
+  const k=Math.min(1,W/canvas);
+  return sv('svg', { class: 'net', viewBox: `0 ${-ly-8} ${canvas.toFixed(1)} ${bh+ly+8}`,
+    width: Math.round(canvas * k), height: Math.round((bh+ly+8)*k), role: 'img',
+    'aria-label': `${nodes.length} genes and ${d.edges.length} lines` }, sv('g',{transform:`translate(0 ${-ly-7})`},legend),kids);
 }
 
 /** The key: a sample of each line the drawing actually holds, and how many of them there are. */
@@ -1585,7 +1325,7 @@ function readConfig(p,prefix){
   const get=k=>p.get(prefix+k);
   return {two:get('two')==='1',shared:get('shared')==='1',k:clamp(parseInt(get('k'))||5,1,10),
     cap:[50,100,150,200].includes(+get('cap'))?+get('cap'):100,
-    size:['hub','local','equal','score'].includes(get('size'))?get('size'):'hub',
+    size:['hub','local','equal','score'].includes(get('size'))?get('size'):'local',
     expand:new Set((get('expand')||'').split(',').map(s=>D.M.bySymbol.get(s.toUpperCase())).filter(Number.isInteger))};
 }
 function syncURL(){

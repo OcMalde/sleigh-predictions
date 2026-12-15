@@ -38,7 +38,8 @@ its `README.md`). The deposit directory and some build comments still carry the 
 | `class.bin` | 3,393,239 | per labelled rank, what the screens said and whether a member trained on it |
 | `top.bin` | 32,092,800 | per gene, its 200 best-ranked partners |
 | `head.bin` | 62,464 | the first 8,192 ranks, so first paint touches no large object |
-| `gocat.bin` | 20,058 | one Gene Ontology category per gene |
+| `gocat.bin` | 20,058 | primary Gene Ontology category per gene |
+| `go_membership.bin` | 20,058 | bit set for every matching named GO category |
 | **total** | **893,916,671** | 106,083,329 B under the Pages 1 GB limit |
 
 Per file: `order00.bin`–`order09.bin` 58,720,256 each, `order10.bin` 13,970,901; `logit.bin`
@@ -216,6 +217,14 @@ A reader that does not want the distinction treats 255 as 6.
 Source: the GOA human annotation file and the basic Gene Ontology, joined to the gene universe by
 symbol, else UniProt accession, else a unique previous symbol; NOT-qualified lines are skipped and
 every evidence code is accepted.
+
+## go_membership.bin — additional memberships
+
+One byte per unified ID. Bits 0 to 5 indicate all distinct named categories matching the roots above. Several roots can map to one bit. A zero mask uses the original category (Other or not annotated). The original primary assignment is retained first in tooltips and CSV exports. The mask adds 20,058 bytes to a network load. A missing mask falls back to primary assignments.
+
+The six named groups match 9,046 genes once, 3,038 twice, 562 three times, 79 four times, 11 five times and 2 six times. The remaining 7,320 genes have no match. The categories are the dashboard's original definitions. Figure 5 inspired the routing only.
+
+Run `python build_membership.py --src "$SLEIGH/code/sleigh" --go "$GO_DIR" --mapping "$MAPPING" --current "$HGNC_CURRENT" --alias "$HGNC_ALIAS"` using the input releases for gocat.bin. GO_DIR contains go-basic.obo and goa_human.gaf. The mapping is the 20k unified gene CSV. The two HGNC paths are genenames.txt and gene_with_protein_product.txt. The builder checks every primary category against gocat.bin before writing.
 
 ## head.bin — the first screenful, in one small object
 

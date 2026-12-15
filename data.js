@@ -920,16 +920,25 @@ export function warmOrderFor(r) {
 /* --------------------------------------------- gocat.bin — a coarse GO category per gene */
 
 let goCats = null;
-let goTried = false;
+let goLoad, memberships;
+export function loadGoCat() {
+  return goLoad ??= Promise.all(['gocat.bin','go_membership.bin'].map(name=>wholeOptional(name)))
+    .then(([primary,mask])=>{
+      if(primary?.byteLength!==M.nGenes)return false;
+      goCats=new Uint8Array(primary);
+      if(mask?.byteLength===M.nGenes)memberships=new Uint8Array(mask);
+      return true;
+    }).catch(err=>{goLoad=null;throw err;});
+}
 
-/** Load gocat.bin once (20,058 B, about 8 KB on the wire).  False when the payload has no file. */
-export async function loadGoCat() {
-  if (goTried) return goCats !== null;
-  goTried = true;
-  const buf = await wholeOptional('gocat.bin');
-  if (!buf || buf.byteLength !== M.nGenes) return false;
-  goCats = new Uint8Array(buf);
-  return true;
+export function goGroups(g) {
+  const primary=goCat(g);
+  if(!primary)return [{i:-1,name:'GO unavailable'}];
+  const groups=[primary];
+  for(let i=0;i<6;i++)if(i!==primary.i && (memberships?.[g] & (1<<i))){
+    groups.push({i,name:M.goCategories[i]});
+  }
+  return groups;
 }
 
 export function hasGoCat() { return goCats !== null; }

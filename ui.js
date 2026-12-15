@@ -15,7 +15,7 @@ export function figure(name, svg) {
   const items = [svg,...svg.querySelectorAll('*')];
   [copy,...copy.querySelectorAll('*')].forEach((node,i) => {
     const styles = getComputedStyle(items[i]);
-    for (const prop of ['fill','stroke','stroke-width','stroke-dasharray','font-family','font-size','font-weight','font-style','paint-order','opacity','stroke-linejoin']) {
+    for (const prop of ['fill','stroke','stroke-width','stroke-dasharray','stroke-opacity','fill-opacity','stroke-linecap','font-family','font-size','font-weight','font-style','paint-order','opacity','stroke-linejoin']) {
       node.style.setProperty(prop,styles.getPropertyValue(prop));
     }
   });

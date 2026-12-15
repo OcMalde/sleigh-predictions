@@ -27,6 +27,10 @@ Direct partners follow the first 1 to 100 filtered rows in table order. Addition
 
 Shared only requires a second-hop target to appear for at least two expanded genes. New genes are prioritised by parent count, best rank and gene ID. The cap limits additions while preserving direct partners. Node radius adds a scaled metric to a common minimum for labels. Hub frequency uses log(1 + count), local degree uses its square root, and score uses the query score (the higher of the two in pair mode). Local degree depends on the displayed selection.
 
+The metro view runs on a static server. The browser places genes in lanes and a Web Worker routes the links around stations on an eight-direction grid. The search discourages crossings and shared tracks. Dense views can still have both. Hover or focus a station to trace its links. Select it to read the full category list. The background marks GO membership. Regions meet at genes matching more than one group. Region areas and distances are layout choices, not measures of similarity.
+
+Local degree is the default size. Black edges indicate unlabelled predictions, grey edges indicate Non-SL labels and green edges indicate SL labels. A gene outline is green when at least one displayed link has an SL label. Otherwise it is black. Gene names scale with the circles. Counts depend on the displayed links and the selected filters.
+
 Select a contribution to inspect its support graph. Shared neighbours lists genes connected to both members of the pair within each graph. Graphs may overlap. The matrix counts graphs, not independent confirmations.
 
 Copy link preserves the selected gene or pair, ranking settings, network controls and pair tab. CSV exports cover filtered partner rows, pair statistics, shared genes and displayed edges. SVG exports cover partner networks, contribution charts and individual support graphs.

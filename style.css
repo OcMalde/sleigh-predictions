@@ -366,15 +366,15 @@ svg.gv .nd:focus-visible rect { stroke: var(--accent); stroke-width: 2; }
 #partners svg.net { display: block; max-width: 100%; height: auto; margin: 6px auto 2px; overflow: visible; }
 #partners svg.net text.ar {
   font-size: 11px; font-weight: 700; fill: var(--ink);
-  paint-order: stroke; stroke: var(--area); stroke-width: 3.5px; stroke-linejoin: round;
+  paint-order: stroke; stroke: white; stroke-opacity:.9; stroke-width:3px; stroke-linejoin:round;
 }
 #partners svg.net text.gn { font-size: 9.5px; font-style: italic; fill: var(--ink); }
 #partners svg.net .nd { cursor: pointer; }
 #partners svg.net .nd text.gn { pointer-events: none; }
-#partners svg.net .nd:hover circle { stroke: var(--ink); }
-#partners svg.net .nd:hover text.gn { fill: var(--accent); }
+#partners svg.net .nd:hover circle { stroke-width:2.4; }
+#partners svg.net .nd:not(.hub):hover text.gn { fill: var(--accent); }
 #partners svg.net .nd:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-#partners svg.net .hub { cursor: default; }
+
 /* key of the network: a sample of each line the drawing actually contains, and how many */
 #partners .netkey { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
 #partners .netkey .kh { font-weight: 700; color: var(--ink); margin-right: 2px; }
@@ -642,3 +642,4 @@ dialog h3 {font-size:15px}
  main:not(.solo){gap:16px}
  #detail {padding-left:12px}
 }
+#partners svg.net .route {cursor:help}
