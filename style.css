@@ -302,13 +302,13 @@ input[type="range"]:focus-visible { outline: 1px solid var(--accent); outline-of
 }
 .contrib .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contrib .v { text-align: right; font-variant-numeric: tabular-nums; }
-.contrib .bar { position: relative; height: 13px; }
+.contrib .bar { position: relative; height: 16px; }
 .contrib .bar::before {
   content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px;
   width: 1px; background: var(--rule);
 }
 .contrib .bar i {
-  position: absolute; top: 1px; height: 11px; display: block; box-sizing: border-box;
+  position: absolute; top: 1px; height: 14px; display: block; box-sizing: border-box;
 }
 /* colour carries the data type (--c, set per row), so the sign needs its own cue: a solid bar to
    the right of zero, a hatched one to the left.  Opacity would not do -- the sand of
@@ -586,7 +586,7 @@ body .partner-title,.partner-tools {align-items:center}
 .specific span:first-child {text-align:left}
 .badge {padding:4px 9px;border-radius:4px;background:var(--area);color:var(--dim);margin-right:auto}
 .badge.sl {background:#e8f4ec;color:#23613f}
-.contrib {grid-template-columns:minmax(150px,40%) 1fr 66px;font-size:13px;min-height:26px}
+.contrib {grid-template-columns:minmax(150px,40%) 1fr 66px;font-size:13px;min-height:25px}
 .contrib .nm {display:flex;align-items:center;gap:5px;font:inherit;color:inherit;text-align:left;background:none;border:none;padding:0;cursor:pointer;white-space:normal}
 .contrib .nm:hover {color:var(--accent)}
 .contrib .sw {flex-shrink:0}

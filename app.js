@@ -645,7 +645,7 @@ function graphColour(k) {
 
 function exportContributions(order,vals,scale){
   const pair=[S.sel.a,S.sel.b].map(D.sym);
-  const height=92+order.length*28;
+  const height=92+order.length*27;
   const chart=sv('svg',{viewBox:'0 0 760 '+height,width:760,height,
     'font-family':'Arial, sans-serif','font-size':14,fill:'#24283c'},
     sv('rect',{width:760,height,fill:'white'}),
@@ -654,13 +654,13 @@ function exportContributions(order,vals,scale){
     sv('text',{x:458,y:52,'text-anchor':'middle',text:'−          0          +'}),
     sv('line',{x1:458,x2:458,y1:65,y2:height-16,stroke:'#bfc3d0'}));
   order.forEach((k,i)=>{
-    const y=70+i*28,v=vals[k],w=Math.abs(v)*195/scale,c=graphColour(k);
+    const y=70+i*27,v=vals[k],w=Math.abs(v)*195/scale,c=graphColour(k);
     if(v<0)chart.append(sv('pattern',{id:'hatch'+k,patternUnits:'userSpaceOnUse',width:5,height:5,
       patternTransform:'rotate(45)'},sv('rect',{width:2,height:5,fill:c})));
-    chart.append(sv('rect',{x:18,y:y+3,width:8,height:8,fill:c}),
-      sv('text',{x:36,y:y+12,text:graphNames[k]}),
-      sv('rect',{x:v<0?458-w:458,y,width:w,height:14,fill:v<0?'url(#hatch'+k+')':c,stroke:c,'stroke-width':v<0?0.65:0}),
-      sv('text',{x:738,y:y+12,'text-anchor':'end',text:fLogit(v)}));
+    chart.append(sv('rect',{x:18,y:y+4.5,width:8,height:8,fill:c}),
+      sv('text',{x:36,y:y+13.5,text:graphNames[k]}),
+      sv('rect',{x:v<0?458-w:458,y,width:w,height:17,fill:v<0?'url(#hatch'+k+')':c,stroke:c,'stroke-width':v<0?0.65:0}),
+      sv('text',{x:738,y:y+13.5,'text-anchor':'end',text:fLogit(v)}));
   });
   download(pair.join('-')+'-contributions.svg',new XMLSerializer().serializeToString(chart),'image/svg+xml');
 }
